@@ -4,8 +4,9 @@ const router = express.Router();
 const Loan = require('../models/Loan');
 const LoanApplication = require('../models/LoanApplication');
 const { auth } = require('../middleware/auth');
-const { requireRole, STAFF_ROLES } = require('../middleware/roleCheck');
+const { requireRole, requirePermission, STAFF_ROLES } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
+const { buildListEnvelope } = require('../services/listResponse.service');
 
 // GET /api/loans
 router.get('/', async (req, res) => {
@@ -23,6 +24,26 @@ router.get('/my', auth, async (req, res) => {
     const applications = await LoanApplication.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(100).lean();
     res.json(applications);
   } catch (error) {
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/loans/applications — loan register for finance staff deciding
+// applications. Applicants read their own rows through /loans/my instead.
+router.get('/applications', auth, requirePermission('loans.moderate'), async (req, res) => {
+  try {
+    const filter = {};
+    if (['pending', 'approved', 'rejected', 'completed'].includes(req.query.status)) {
+      filter.status = req.query.status;
+    }
+    const applications = await LoanApplication.find(filter)
+      .populate('user', 'name phone email')
+      .sort({ createdAt: -1 })
+      .limit(300)
+      .lean();
+    res.json(buildListEnvelope(applications, req.query));
+  } catch (error) {
+    console.error('List loan applications error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });

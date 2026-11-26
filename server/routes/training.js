@@ -5,7 +5,7 @@ const router = express.Router();
 const TrainingCourse = require('../models/TrainingCourse');
 const TrainingEnrollment = require('../models/TrainingEnrollment');
 const { auth, optionalAuth } = require('../middleware/auth');
-const { STAFF_ROLES } = require('../middleware/roleCheck');
+const { STAFF_ROLES, requireRole } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
 const { buildListEnvelope } = require('../services/listResponse.service');
 const { sendNotification } = require('../services/notification.service');
@@ -492,6 +492,25 @@ router.get('/enrollments/incoming', auth, async (req, res) => {
     res.json(buildListEnvelope(enrollments, req.query));
   } catch (error) {
     console.error('Incoming training enrollments error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/v1/training/enrollments — staff oversight of every enrollment.
+router.get('/enrollments', auth, requireRole(...STAFF_ROLES), async (req, res) => {
+  try {
+    const statuses = TrainingEnrollment.schema.path('status').enumValues;
+    const filter = {};
+    if (statuses.includes(req.query.status)) filter.status = req.query.status;
+    const enrollments = await TrainingEnrollment.find(filter)
+      .populate('learner', 'name phone')
+      .populate('instructor', 'name')
+      .sort({ createdAt: -1 })
+      .limit(300)
+      .lean();
+    res.json(buildListEnvelope(enrollments, req.query));
+  } catch (error) {
+    console.error('List training enrollments error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
