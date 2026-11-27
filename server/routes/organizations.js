@@ -321,10 +321,33 @@ router.get('/:id/dashboard', auth, async (req, res) => {
     }
 
     const memberIds = organization.members.map((member) => member.user);
-    const [farms, listings] = await Promise.all([
+    const [farms, listings, cropRows] = await Promise.all([
       Farm.countDocuments({ user: { $in: memberIds }, isActive: true }),
       Crop.countDocuments({ farmer: { $in: memberIds }, status: 'available' }),
+      Crop.find({ farmer: { $in: memberIds }, status: 'available' })
+        .select('name quantity unit quality.grade')
+        .lean(),
     ]);
+
+    // Collective produce: members' available listings rolled up per crop/unit.
+    const produceMap = new Map();
+    for (const crop of cropRows) {
+      const unit = crop.unit || 'kg';
+      const key = `${crop.name}|${unit}`;
+      const entry = produceMap.get(key) || {
+        name: crop.name,
+        unit,
+        quantity: 0,
+        listings: 0,
+        grade: crop.quality?.grade || '',
+      };
+      entry.quantity += Number(crop.quantity) || 0;
+      entry.listings += 1;
+      produceMap.set(key, entry);
+    }
+    const produce = [...produceMap.values()]
+      .sort((a, b) => b.quantity - a.quantity)
+      .slice(0, 50);
 
     const recent = [...organization.members]
       .sort((a, b) => new Date(b.joinedAt) - new Date(a.joinedAt))
@@ -347,6 +370,7 @@ router.get('/:id/dashboard', auth, async (req, res) => {
       members: roleCounts(organization.members),
       farms,
       listings,
+      produce,
       recentMembers: recent.map((row) => ({ ...row, name: names.get(String(row.user)) || '' })),
     });
   } catch (error) {
