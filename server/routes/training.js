@@ -140,8 +140,31 @@ router.get('/courses/:id', optionalAuth, async (req, res) => {
         : null,
     ]);
 
+    const enrolled = Boolean(
+      myEnrollment && ['enrolled', 'in_progress', 'completed'].includes(myEnrollment.status),
+    );
+    const canLearn = Boolean(privileged || enrolled);
+    const lessons = (course.lessons || []).map((lesson) => (
+      canLearn
+        ? lesson
+        : {
+            _id: lesson._id,
+            title: lesson.title,
+            type: lesson.type,
+            durationMinutes: lesson.durationMinutes,
+          }
+    ));
+    const quiz = (course.quiz || []).map((question) => (
+      privileged
+        ? question
+        : { _id: question._id, question: question.question, options: question.options }
+    ));
+
     res.json({
       ...course,
+      lessons,
+      quiz,
+      canLearn,
       activeCount,
       seatsLeft: course.capacity > 0 ? Math.max(course.capacity - activeCount, 0) : null,
       myEnrollment: myEnrollment || null,
@@ -173,6 +196,66 @@ const courseFields = (body = {}) => {
   return data;
 };
 
+const sanitizeLessons = (value) => {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) return { error: 'Orodha ya masomo si sahihi' };
+  if (value.length > 40) return { error: 'Kozi haiwezi kuwa na masomo zaidi ya 40' };
+  const lessons = [];
+  for (const row of value) {
+    const title = String(row?.title || '').trim().slice(0, 160);
+    if (title.length < 3) {
+      return { error: 'Kila somo linahitaji kichwa cha angalau herufi 3' };
+    }
+    const type = row?.type === 'text' ? 'text' : 'video';
+    const videoUrl = String(row?.videoUrl || '').trim().slice(0, 500);
+    const content = String(row?.content || '').slice(0, 5000);
+    if (type === 'video' && !videoUrl) {
+      return { error: `Somo "${title}" linahitaji kiungo cha video` };
+    }
+    if (type === 'text' && content.trim().length < 10) {
+      return { error: `Somo "${title}" linahitaji maandishi ya kutosha` };
+    }
+    lessons.push({
+      title,
+      type,
+      videoUrl,
+      content,
+      durationMinutes: Math.min(Math.max(Number(row?.durationMinutes) || 0, 0), 600),
+    });
+  }
+  return { lessons };
+};
+
+const sanitizeQuiz = (value) => {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) return { error: 'Orodha ya maswali si sahihi' };
+  if (value.length > 30) return { error: 'Kozi haiwezi kuwa na maswali zaidi ya 30' };
+  const quiz = [];
+  for (const row of value) {
+    const question = String(row?.question || '').trim().slice(0, 300);
+    if (question.length < 5) {
+      return { error: 'Kila swali linahitaji maandishi ya angalau herufi 5' };
+    }
+    const options = (Array.isArray(row?.options) ? row.options : [])
+      .map((option) => String(option).trim().slice(0, 200))
+      .filter(Boolean);
+    if (options.length < 2 || options.length > 6) {
+      return { error: `Swali "${question}" linahitaji majibu 2 hadi 6` };
+    }
+    const correctIndex = Number(row?.correctIndex);
+    if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= options.length) {
+      return { error: `Chagua jibu sahihi la swali "${question}"` };
+    }
+    quiz.push({
+      question,
+      options,
+      correctIndex,
+      explanation: String(row?.explanation || '').slice(0, 500),
+    });
+  }
+  return { quiz };
+};
+
 // POST /api/v1/training/courses — experts (and admins) publish a course.
 router.post('/courses', auth, auditRoute({
   action: 'create_training_course',
@@ -190,6 +273,10 @@ router.post('/courses', auth, auditRoute({
     }
 
     const fields = courseFields(req.body);
+    const lessons = sanitizeLessons(req.body.lessons);
+    if (lessons.error) return res.status(400).json({ message: lessons.error });
+    const quiz = sanitizeQuiz(req.body.quiz);
+    if (quiz.error) return res.status(400).json({ message: quiz.error });
     if (!fields.title || fields.title.length < 6) {
       return res.status(400).json({ message: 'Jina la kozi lifafanue mafunzo' });
     }
@@ -202,6 +289,8 @@ router.post('/courses', auth, auditRoute({
 
     const course = await TrainingCourse.create({
       ...fields,
+      ...lessons,
+      ...quiz,
       provider: req.user._id,
       providerName: req.user.name || '',
       status: fields.status || 'draft',
@@ -233,7 +322,12 @@ router.put('/courses/:id', auth, auditRoute({
       return res.status(403).json({ message: 'Huna ruhusa kubadilisha kozi hii' });
     }
 
-    Object.assign(course, courseFields(req.body));
+    const lessons = sanitizeLessons(req.body.lessons);
+    if (lessons.error) return res.status(400).json({ message: lessons.error });
+    const quiz = sanitizeQuiz(req.body.quiz);
+    if (quiz.error) return res.status(400).json({ message: quiz.error });
+
+    Object.assign(course, courseFields(req.body), lessons, quiz);
     if (course.startDate && course.endDate && course.endDate < course.startDate) {
       return res.status(400).json({ message: 'Tarehe ya mwisho haiwezi kuwa kabla ya kuanza' });
     }
@@ -271,6 +365,69 @@ router.delete('/courses/:id', auth, auditRoute({
     res.json({ message: 'Kozi imeachishwa kwa muda', course });
   } catch (error) {
     console.error('Archive training course error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/training/courses/:id/quiz/submit — enrolled learners answer the
+// course quiz and get their score with the correct answers.
+router.post('/courses/:id/quiz/submit', auth, auditRoute({
+  action: 'submit_training_quiz',
+  category: 'content',
+  targetType: 'TrainingCourse',
+}), async (req, res) => {
+  try {
+    const course = mongoose.isValidObjectId(req.params.id)
+      ? await TrainingCourse.findById(req.params.id).lean()
+      : null;
+    if (!course) return res.status(404).json({ message: 'Kozi haipatikani' });
+
+    const questions = course.quiz || [];
+    if (!questions.length) {
+      return res.status(400).json({ message: 'Kozi hii haina mtihani' });
+    }
+
+    const enrollment = await TrainingEnrollment.findOne({
+      course: course._id,
+      learner: req.user._id,
+    }).lean();
+    const enrolled = enrollment
+      && ['enrolled', 'in_progress', 'completed'].includes(enrollment.status);
+    const privileged = String(course.provider) === String(req.user._id)
+      || STAFF_ROLES.includes(req.user.role);
+    if (!enrolled && !privileged) {
+      return res.status(403).json({ message: 'Jiunge na kozi kwanza kujibu mtihani' });
+    }
+
+    const answers = Array.isArray(req.body.answers) ? req.body.answers : [];
+    if (answers.length !== questions.length) {
+      return res.status(400).json({ message: 'Jibu maswali yote kabla ya kuwasilisha' });
+    }
+
+    let score = 0;
+    const results = questions.map((question, index) => {
+      const answer = Number(answers[index]);
+      const correct = Number.isInteger(answer) && answer === question.correctIndex;
+      if (correct) score += 1;
+      return {
+        questionId: question._id,
+        selectedIndex: Number.isInteger(answer) ? answer : -1,
+        correctIndex: question.correctIndex,
+        correct,
+        explanation: question.explanation || '',
+      };
+    });
+    const percentage = Math.round((score / questions.length) * 100);
+
+    res.json({
+      score,
+      total: questions.length,
+      percentage,
+      passed: percentage >= 60,
+      results,
+    });
+  } catch (error) {
+    console.error('Submit training quiz error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
