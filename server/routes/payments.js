@@ -4,8 +4,11 @@ const router = express.Router();
 const { auth } = require('../middleware/auth');
 const { requireRole, STAFF_ROLES } = require('../middleware/roleCheck');
 const InputProduct = require('../models/InputProduct');
+const InputOrder = require('../models/InputOrder');
 const LedgerEntry = require('../models/LedgerEntry');
 const Order = require('../models/Order');
+const ServiceBooking = require('../models/ServiceBooking');
+const TrainingEnrollment = require('../models/TrainingEnrollment');
 const { orderAmount, canPayOrder } = require('../services/order.service');
 const { initiatePayment, isPaymentPending } = require('../services/payment.service');
 const {
@@ -317,6 +320,145 @@ router.get('/ledger', requireRole('admin', 'finance_officer'), async (req, res) 
     res.json(entries);
   } catch (error) {
     console.error('Payment ledger error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+const TX_MODELS = {
+  order: Order,
+  input: InputOrder,
+  booking: ServiceBooking,
+  training: TrainingEnrollment,
+};
+
+const txTitle = (row, kind) => {
+  if (!row) return '';
+  if (kind === 'order') return row.cropName || '';
+  if (kind === 'input') {
+    return (row.items || []).map((item) => item.productName).filter(Boolean).join(', ');
+  }
+  if (kind === 'booking') return row.title || '';
+  if (kind === 'training') return row.courseTitle || '';
+  return '';
+};
+
+const txNames = (row, kind) => {
+  if (!row) return { payerName: '', payeeName: '' };
+  if (kind === 'order') {
+    return { payerName: row.buyerName || '', payeeName: row.farmerName || '' };
+  }
+  if (kind === 'input') {
+    return { payerName: row.buyerName || '', payeeName: row.supplierName || '' };
+  }
+  if (kind === 'booking') {
+    return { payerName: row.customerName || '', payeeName: row.providerName || '' };
+  }
+  return { payerName: row.learnerName || '', payeeName: row.instructorName || '' };
+};
+
+// Ledger rows are the record of settled money; pending collections never reach
+// the ledger, so the wallet summary counts them straight from the orders.
+const pendingAmountOf = (row, kind) => {
+  if (kind === 'order') return orderAmount(row);
+  if (kind === 'input') return Number(row.totalAmount) || 0;
+  if (kind === 'booking') {
+    return Number(row.totalAmount) || Number(row.quotedAmount) || Number(row.estimatedAmount) || 0;
+  }
+  return Number(row.amount) || 0;
+};
+
+// GET /api/v1/payments/my — wallet summary and transaction history for the
+// signed-in user as payer and as payee.
+router.get('/my', auth, async (req, res) => {
+  try {
+    const me = req.user._id;
+    const entries = await LedgerEntry.find({ $or: [{ payer: me }, { payee: me }] })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
+
+    const idsByKind = {};
+    for (const entry of entries) {
+      if (!TX_MODELS[entry.orderType] || !entry.orderId) continue;
+      const ids = idsByKind[entry.orderType] || (idsByKind[entry.orderType] = []);
+      ids.push(entry.orderId);
+    }
+    const rowsByKind = {};
+    await Promise.all(
+      Object.entries(idsByKind).map(async ([kind, ids]) => {
+        rowsByKind[kind] = await TX_MODELS[kind]
+          .find({ _id: { $in: ids } })
+          .lean();
+      }),
+    );
+    const rowFor = (kind, id) =>
+      (rowsByKind[kind] || []).find((row) => String(row._id) === String(id));
+
+    const pendingFilters = {
+      paymentStatus: 'processing',
+    };
+    const [pendingOrders, pendingInputs, pendingBookings, pendingTrainings] = await Promise.all([
+      Order.find({ ...pendingFilters, buyer: me }).select('requestedQuantity approvedQuantity status price deliveryFee paymentAmount').lean(),
+      InputOrder.find({ ...pendingFilters, buyer: me }).select('totalAmount paymentAmount').lean(),
+      ServiceBooking.find({ ...pendingFilters, customer: me }).select('totalAmount quotedAmount estimatedAmount paymentAmount').lean(),
+      TrainingEnrollment.find({ ...pendingFilters, learner: me }).select('amount paymentAmount').lean(),
+    ]);
+    const pendingRows = [
+      ...pendingOrders.map((row) => pendingAmountOf(row, 'order')),
+      ...pendingInputs.map((row) => pendingAmountOf(row, 'input')),
+      ...pendingBookings.map((row) => pendingAmountOf(row, 'booking')),
+      ...pendingTrainings.map((row) => pendingAmountOf(row, 'training')),
+    ];
+
+    let received = 0;
+    let spent = 0;
+    let refunded = 0;
+    const transactions = entries.map((entry) => {
+      const isPayee = String(entry.payee) === String(me);
+      const amount = Number(entry.amount) || 0;
+      const direction = entry.type === 'refund'
+        ? (isPayee ? 'out' : 'in')
+        : (isPayee ? 'in' : 'out');
+      if (entry.type === 'payment') {
+        if (isPayee) received += amount;
+        else spent += amount;
+      }
+      if (entry.type === 'refund' && !isPayee) refunded += amount;
+
+      const row = entry.orderId ? rowFor(entry.orderType, entry.orderId) : null;
+      const names = txNames(row, entry.orderType);
+      return {
+        id: String(entry._id),
+        type: entry.type,
+        direction,
+        title: txTitle(row, entry.orderType) || 'Muamala',
+        amount,
+        currency: entry.currency || 'TZS',
+        fee: 0,
+        status: entry.type === 'refund' ? 'refunded' : 'paid',
+        method: entry.provider || '',
+        reference: entry.transactionId || entry.reference || '',
+        orderType: entry.orderType || '',
+        orderId: entry.orderId ? String(entry.orderId) : '',
+        payerName: names.payerName,
+        payeeName: names.payeeName,
+        note: entry.reason || '',
+        date: entry.createdAt,
+      };
+    });
+
+    res.json({
+      summary: {
+        received,
+        spent,
+        refunded,
+        pendingCount: pendingRows.length,
+        pendingAmount: pendingRows.reduce((sum, value) => sum + value, 0),
+      },
+      transactions,
+    });
+  } catch (error) {
+    console.error('My payments error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
