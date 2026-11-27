@@ -78,6 +78,8 @@ const publicUser = (user, token) => ({
   ward: user.ward,
   village: user.village,
   bio: user.bio,
+  skills: user.skills || [],
+  availability: user.availability || '',
   farmSize: user.farmSize,
   farmLocation: user.farmLocation,
   crops: user.crops,
@@ -427,7 +429,7 @@ router.post('/switch-role', auth, auditRoute({
 // PUT /api/auth/profile
 router.put('/profile', auth, auditRoute({ action: 'update_profile', category: 'auth', targetType: 'User' }), async (req, res) => {
   try {
-    const { name, phone, location, district, ward, village, bio, farmSize, farmLocation, crops, businessType, businessLocation, expertise, experience, profilePicture } = req.body;
+    const { name, phone, location, district, ward, village, bio, skills, availability, farmSize, farmLocation, crops, businessType, businessLocation, expertise, experience, profilePicture } = req.body;
     
     const user = await User.findById(req.user._id);
     if (!user) {
@@ -441,6 +443,15 @@ router.put('/profile', auth, auditRoute({ action: 'update_profile', category: 'a
     if (ward) user.ward = ward;
     if (village) user.village = village;
     if (bio !== undefined) user.bio = bio;
+    if (skills !== undefined) {
+      const clean = (Array.isArray(skills) ? skills : [])
+        .map((skill) => String(skill).trim().slice(0, 30))
+        .filter(Boolean);
+      user.skills = [...new Set(clean)].slice(0, 8);
+    }
+    if (availability !== undefined) {
+      user.availability = String(availability).trim().slice(0, 200);
+    }
     if (farmSize !== undefined) user.farmSize = farmSize;
     if (farmLocation !== undefined) user.farmLocation = farmLocation;
     if (crops !== undefined) user.crops = crops;

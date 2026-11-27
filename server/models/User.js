@@ -17,6 +17,9 @@ const userSchema = new mongoose.Schema({
   ward: { type: String, default: '' },
   village: { type: String, default: '' },
   bio: { type: String, default: '' },
+  // Worker profile: trades the user offers and when they are free to work.
+  skills: [{ type: String, trim: true, maxlength: 30 }],
+  availability: { type: String, default: '', maxlength: 200 },
   idNumber: { type: String, default: '' },
   dateOfBirth: { type: String, default: '' },
   rating: { type: Number, default: 5.0 },

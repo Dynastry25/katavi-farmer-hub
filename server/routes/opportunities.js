@@ -145,6 +145,89 @@ router.get('/applications/my', auth, async (req, res) => {
   }
 });
 
+// GET /api/v1/opportunities/applications/:id/profile — the employer's view of
+// a worker (screen 45): identity, skills, availability, history and ratings.
+router.get('/applications/:id/profile', auth, async (req, res) => {
+  try {
+    const application = mongoose.isValidObjectId(req.params.id)
+      ? await OpportunityApplication.findById(req.params.id).lean()
+      : null;
+    if (!application) return res.status(404).json({ message: 'Maombi hayapatikani' });
+
+    const opportunity = await Opportunity.findById(application.opportunity).lean();
+    if (!opportunity) return res.status(404).json({ message: 'Fursa haipatikani' });
+
+    const isOwner = String(opportunity.owner) === String(req.user._id);
+    const isApplicant = String(application.applicant) === String(req.user._id);
+    if (!isOwner && !isApplicant && !STAFF_ROLES.includes(req.user.role)) {
+      return res.status(403).json({ message: 'Huna ruhusa kuona wasifu huu' });
+    }
+
+    const worker = await User.findById(application.applicant)
+      .select('name profilePicture phone district ward village bio skills availability isVerified phoneVerified trustScore createdAt')
+      .lean();
+
+    const [ratings, completedJobs] = await Promise.all([
+      Rating.find({ ratedUser: application.applicant, type: 'employer_to_worker' })
+        .sort({ createdAt: -1 })
+        .limit(20)
+        .lean(),
+      OpportunityApplication.countDocuments({
+        applicant: application.applicant,
+        status: 'completed',
+      }),
+    ]);
+    const ratingAverage = ratings.length
+      ? Math.round((ratings.reduce((sum, row) => sum + row.rating, 0) / ratings.length) * 10) / 10
+      : 0;
+
+    res.json({
+      application: {
+        id: application._id,
+        status: application.status,
+        experience: application.experience || '',
+        message: application.message || '',
+        createdAt: application.createdAt,
+        opportunityId: opportunity._id,
+        opportunityTitle: opportunity.title,
+        canHire: isOwner || STAFF_ROLES.includes(req.user.role),
+        isApplicant,
+      },
+      worker: {
+        id: application.applicant,
+        name: (worker && worker.name) || application.applicantName,
+        profilePicture: (worker && worker.profilePicture) || '',
+        phone: (worker && worker.phone) || '',
+        district: (worker && worker.district) || '',
+        ward: (worker && worker.ward) || '',
+        village: (worker && worker.village) || '',
+        bio: (worker && worker.bio) || '',
+        skills: (worker && worker.skills) || [],
+        availability: (worker && worker.availability) || '',
+        isVerified: Boolean(worker && worker.isVerified),
+        phoneVerified: Boolean(worker && worker.phoneVerified),
+        trustScore: (worker && worker.trustScore) || 0,
+        memberSince: worker ? worker.createdAt : application.createdAt,
+      },
+      stats: {
+        completedJobs,
+        ratingAverage,
+        ratingCount: ratings.length,
+      },
+      ratings: ratings.map((row) => ({
+        id: row._id,
+        raterName: row.raterName || 'Mteja',
+        rating: row.rating,
+        comment: row.comment || '',
+        date: row.createdAt,
+      })),
+    });
+  } catch (error) {
+    console.error('Worker profile error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
 // POST /api/v1/opportunities — verified accounts post jobs or business needs
 router.post('/', auth, auditRoute({
   action: 'create_opportunity',
