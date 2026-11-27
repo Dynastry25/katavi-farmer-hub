@@ -13,6 +13,7 @@ const TransportProviderSchema = new Schema({
   description: { type: String, default: '' },
   averageRating: { type: Number, default: 0 },
   totalReviews: { type: Number, default: 0 },
+  verified: { type: Boolean, default: false },
   available: { type: Boolean, default: true },
 }, { timestamps: true });
 

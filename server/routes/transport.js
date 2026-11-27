@@ -54,7 +54,7 @@ const resolveVehicleRate = async (vehicleType) => {
   };
 };
 
-const providerFields = (body) => {
+const providerFields = (body, allowVerified = false) => {
   const data = {};
   if (body.name !== undefined) data.name = String(body.name).trim().slice(0, 120);
   if (body.phone !== undefined) data.phone = String(body.phone).trim().slice(0, 30);
@@ -65,6 +65,7 @@ const providerFields = (body) => {
   if (body.vehiclePlate !== undefined) data.vehiclePlate = String(body.vehiclePlate).trim().slice(0, 30);
   if (body.description !== undefined) data.description = String(body.description).trim().slice(0, 300);
   if (body.available !== undefined) data.available = Boolean(body.available);
+  if (allowVerified && body.verified !== undefined) data.verified = Boolean(body.verified);
   return data;
 };
 
@@ -116,6 +117,8 @@ const publicCarrier = (provider) => ({
   description: provider.description,
   averageRating: provider.averageRating,
   totalReviews: provider.totalReviews,
+  verified: Boolean(provider.verified),
+  available: provider.available !== false,
 });
 
 // GET /api/v1/transport/match — rank available carriers for a load.
@@ -167,7 +170,7 @@ router.get('/providers/mine', requireRole('logistics', 'admin'), async (req, res
 // POST /api/v1/transport/providers — logistics partner or admin
 router.post('/providers', requireRole('logistics', 'admin'), auditRoute({ action: 'create_transport_provider', category: 'transport', targetType: 'TransportProvider', targetId: () => undefined }), async (req, res) => {
   try {
-    const data = providerFields(req.body);
+    const data = providerFields(req.body, req.user.role === 'admin');
     if (!data.name) {
       return res.status(400).json({ message: 'Jina la mtoa huduma linahitajika' });
     }
@@ -195,7 +198,7 @@ router.patch('/providers/:id', requireRole('logistics', 'admin'), auditRoute({ a
     if (!canManageProvider(provider, req.user)) {
       return res.status(403).json({ message: 'Huna ruhusa ya kubadilisha gari hili' });
     }
-    Object.assign(provider, providerFields(req.body));
+    Object.assign(provider, providerFields(req.body, req.user.role === 'admin'));
     await provider.save();
     await cache.delByPrefix(PROVIDERS_PREFIX);
     res.json({ provider });
@@ -218,6 +221,36 @@ router.delete('/providers/:id', requireRole('logistics', 'admin'), auditRoute({ 
     res.json({ message: 'Mtoa huduma ameondolewa' });
   } catch (error) {
     console.error('Delete transport provider error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/v1/transport/providers/:id — public transporter profile with the
+// latest customer reviews. Owners and admins also see the verification state.
+router.get('/providers/:id', async (req, res) => {
+  try {
+    const provider = mongoose.isValidObjectId(req.params.id)
+      ? await TransportProvider.findById(req.params.id).lean()
+      : null;
+    if (!provider) return res.status(404).json({ message: 'Mtoa huduma hayupo' });
+
+    const reviews = await Rating.find({ ratedTransportProvider: provider._id })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .lean();
+
+    res.json({
+      ...publicCarrier(provider),
+      reviews: reviews.map((review) => ({
+        id: String(review._id),
+        raterName: review.raterName || 'Mteja',
+        rating: review.rating,
+        comment: review.comment || '',
+        date: review.createdAt,
+      })),
+    });
+  } catch (error) {
+    console.error('Get transport provider profile error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
