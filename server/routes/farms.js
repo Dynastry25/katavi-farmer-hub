@@ -5,6 +5,8 @@ const Farm = require('../models/Farm');
 const FarmPlot = require('../models/FarmPlot');
 const Planting = require('../models/Planting');
 const FarmActivity = require('../models/FarmActivity');
+const FarmReminder = require('../models/FarmReminder');
+const { REMINDER_TYPES } = require('../models/FarmReminder');
 const { auth } = require('../middleware/auth');
 const { requireRole } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
@@ -130,6 +132,222 @@ router.get('/reminders', auth, requireRole(...FARM_ROLES), async (req, res) => {
     res.json(upcomingHarvests(plantings, { days: req.query.days }));
   } catch (error) {
     console.error('Farm reminders error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+const ACTIVITY_LABELS = {
+  land_prep: 'Kutayarisha shamba',
+  planting: 'Kupanda',
+  fertilizer: 'Mbolea',
+  pesticide: 'Dawa ya wadudu',
+  weeding: 'Kupalilia',
+  irrigation: 'Umwagiliaji',
+  harvest: 'Mavuno',
+  transport: 'Usafirishaji',
+  other: 'Shughuli',
+};
+
+// GET /api/v1/farms/calendar?from&to — everything dated on the farm calendar:
+// planting and harvest dates, logged activities and custom reminders.
+router.get('/calendar', auth, requireRole(...FARM_ROLES), async (req, res) => {
+  try {
+    const now = new Date();
+    const fallbackFrom = new Date(now.getFullYear(), now.getMonth(), 1);
+    const fallbackTo = new Date(now.getFullYear(), now.getMonth() + 2, 0, 23, 59, 59);
+    const from = dateOrNull(req.query.from) || fallbackFrom;
+    const to = dateOrNull(req.query.to) || fallbackTo;
+    if (to < from) {
+      return res.status(400).json({ message: 'Kipindi cha kalenda si sahihi' });
+    }
+
+    const filter = ownerFilter(req);
+    const [plantings, activities, reminders, farms] = await Promise.all([
+      Planting.find({
+        ...filter,
+        $or: [
+          { plantingDate: { $gte: from, $lte: to } },
+          { expectedHarvestDate: { $gte: from, $lte: to } },
+        ],
+      }).select('farm cropName plantingDate expectedHarvestDate status').limit(1000).lean(),
+      FarmActivity.find({ ...filter, date: { $gte: from, $lte: to } })
+        .select('farm type date description cost')
+        .limit(2000)
+        .lean(),
+      FarmReminder.find({ ...filter, dueDate: { $gte: from, $lte: to } })
+        .sort({ dueDate: 1 })
+        .limit(1000)
+        .lean(),
+      Farm.find(filter).select('name').lean(),
+    ]);
+    const farmNames = new Map(farms.map((farm) => [String(farm._id), farm.name]));
+
+    const events = [];
+    for (const planting of plantings) {
+      const farmName = farmNames.get(String(planting.farm)) || '';
+      if (planting.plantingDate >= from && planting.plantingDate <= to) {
+        events.push({
+          id: `planting:${planting._id}`,
+          kind: 'planting',
+          type: 'planting',
+          title: `Kupanda ${planting.cropName}`,
+          date: planting.plantingDate,
+          farmId: planting.farm,
+          farmName,
+          done: planting.status !== 'planned',
+          note: '',
+        });
+      }
+      if (
+        planting.expectedHarvestDate
+        && planting.expectedHarvestDate >= from
+        && planting.expectedHarvestDate <= to
+      ) {
+        events.push({
+          id: `harvest:${planting._id}`,
+          kind: 'harvest',
+          type: 'harvest',
+          title: `Mavuno ya ${planting.cropName}`,
+          date: planting.expectedHarvestDate,
+          farmId: planting.farm,
+          farmName,
+          done: planting.status === 'harvested',
+          note: '',
+        });
+      }
+    }
+    for (const activity of activities) {
+      events.push({
+        id: `activity:${activity._id}`,
+        kind: 'activity',
+        type: activity.type,
+        title: activity.description || ACTIVITY_LABELS[activity.type] || ACTIVITY_LABELS.other,
+        date: activity.date,
+        farmId: activity.farm,
+        farmName: farmNames.get(String(activity.farm)) || '',
+        done: true,
+        note: Number(activity.cost) > 0 ? `Gharama: TZS ${Number(activity.cost).toLocaleString('en-US')}` : '',
+      });
+    }
+    for (const reminder of reminders) {
+      events.push({
+        id: `reminder:${reminder._id}`,
+        kind: 'reminder',
+        type: reminder.type,
+        title: reminder.title,
+        date: reminder.dueDate,
+        farmId: reminder.farm,
+        farmName: reminder.farm ? farmNames.get(String(reminder.farm)) || '' : '',
+        done: reminder.done,
+        note: reminder.note || '',
+      });
+    }
+
+    events.sort((a, b) => new Date(a.date) - new Date(b.date));
+    res.json({
+      range: { from: from.toISOString(), to: to.toISOString() },
+      events,
+    });
+  } catch (error) {
+    console.error('Farm calendar error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/farms/calendar/reminders — custom calendar reminder
+router.post('/calendar/reminders', auth, requireRole(...FARM_ROLES), auditRoute({
+  action: 'create_farm_reminder',
+  category: 'farm',
+  targetType: 'FarmReminder',
+}), async (req, res) => {
+  try {
+    const title = String(req.body.title || '').trim();
+    if (title.length < 3) {
+      return res.status(400).json({ message: 'Kichwa cha kikumbusho kinahitajika' });
+    }
+    const dueDate = dateOrNull(req.body.dueDate);
+    if (!dueDate) {
+      return res.status(400).json({ message: 'Chagua tarehe ya kikumbusho' });
+    }
+    const type = REMINDER_TYPES.includes(req.body.type) ? req.body.type : 'other';
+    let farm = null;
+    if (req.body.farm && mongoose.isValidObjectId(req.body.farm)) {
+      const owned = await Farm.findOne({ _id: req.body.farm, ...ownerFilter(req) })
+        .select('_id')
+        .lean();
+      if (!owned) {
+        return res.status(404).json({ message: 'Shamba hilo hapatikani' });
+      }
+      farm = owned._id;
+    }
+
+    const reminder = await FarmReminder.create({
+      user: req.user._id,
+      farm,
+      title: title.slice(0, 120),
+      type,
+      dueDate,
+      note: String(req.body.note || '').slice(0, 500),
+    });
+    res.status(201).json(reminder);
+  } catch (error) {
+    console.error('Create farm reminder error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// PATCH /api/v1/farms/calendar/reminders/:id — edit or tick off a reminder
+router.patch('/calendar/reminders/:id', auth, requireRole(...FARM_ROLES), auditRoute({
+  action: 'update_farm_reminder',
+  category: 'farm',
+  targetType: 'FarmReminder',
+}), async (req, res) => {
+  try {
+    const reminder = await findOwned(FarmReminder, req, req.params.id);
+    if (!reminder) return res.status(404).json({ message: 'Kikumbusho haipatikani' });
+
+    const body = req.body || {};
+    if (body.title !== undefined) {
+      const title = String(body.title).trim();
+      if (title.length < 3) {
+        return res.status(400).json({ message: 'Kichwa cha kikumbusho kinahitajika' });
+      }
+      reminder.title = title.slice(0, 120);
+    }
+    if (body.type !== undefined && REMINDER_TYPES.includes(body.type)) {
+      reminder.type = body.type;
+    }
+    if (body.dueDate !== undefined) {
+      const dueDate = dateOrNull(body.dueDate);
+      if (!dueDate) return res.status(400).json({ message: 'Tarehe si sahihi' });
+      reminder.dueDate = dueDate;
+    }
+    if (body.note !== undefined) reminder.note = String(body.note).slice(0, 500);
+    if (body.done !== undefined) {
+      reminder.done = Boolean(body.done);
+      reminder.completedAt = reminder.done ? new Date() : null;
+    }
+    await reminder.save();
+    res.json(reminder);
+  } catch (error) {
+    console.error('Update farm reminder error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// DELETE /api/v1/farms/calendar/reminders/:id
+router.delete('/calendar/reminders/:id', auth, requireRole(...FARM_ROLES), auditRoute({
+  action: 'delete_farm_reminder',
+  category: 'farm',
+  targetType: 'FarmReminder',
+}), async (req, res) => {
+  try {
+    const reminder = await findOwned(FarmReminder, req, req.params.id);
+    if (!reminder) return res.status(404).json({ message: 'Kikumbusho haipatikani' });
+    await reminder.deleteOne();
+    res.json({ message: 'Kikumbusho kimeondolewa' });
+  } catch (error) {
+    console.error('Delete farm reminder error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
