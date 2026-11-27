@@ -1156,15 +1156,23 @@ router.post('/:id/dispute/evidence', auth, auditRoute({
   }
 });
 
-// GET /api/v1/orders/disputes/my — user's disputed orders
+// GET /api/v1/orders/disputes/my — the user's disputes, resolved cases and
+// refunded orders so the refunds/disputes screen can show history.
 router.get('/disputes/my', auth, async (req, res) => {
   try {
     const disputes = await Order.find({
       $or: [{ buyer: req.user._id }, { farmer: req.user._id }],
-      status: 'disputed',
-    }).sort({ createdAt: -1 }).limit(100).lean();
+      $and: [{
+        $or: [
+          { status: 'disputed' },
+          { resolution: { $nin: ['', null] } },
+          { paymentStatus: 'refunded' },
+        ],
+      }],
+    }).sort({ updatedAt: -1 }).limit(100).lean();
     res.json(disputes);
   } catch (error) {
+    console.error('My disputes error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
