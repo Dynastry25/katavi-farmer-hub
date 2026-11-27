@@ -38,6 +38,11 @@ const TransportBookingSchema = new Schema({
   cancelledAt: { type: Date, default: null },
   cancelReason: { type: String, default: '' },
   carrierRating: { type: Number, default: 0, min: 0, max: 5 },
+  deliveredAt: { type: Date, default: null },
+  recipientName: { type: String, default: '' },
+  recipientSignature: { type: String, default: '' },
+  proofPhotoUrl: { type: String, default: '' },
+  deliveryNotes: { type: String, default: '' },
 }, { timestamps: true });
 
 TransportBookingSchema.index({ user: 1, createdAt: -1 });

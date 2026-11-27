@@ -607,6 +607,17 @@ router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRou
     }
 
     const reason = String(req.body.reason || '').trim().slice(0, 200);
+    if (status === 'completed') {
+      const recipientName = String(req.body.recipientName || '').trim().slice(0, 80);
+      if (recipientName.length < 2) {
+        return res.status(400).json({ message: 'Jina la mpokeaji linahitajika kuthibitisha uwasilishaji' });
+      }
+      booking.recipientName = recipientName;
+      booking.recipientSignature = String(req.body.signatureData || '').slice(0, 20000);
+      booking.proofPhotoUrl = String(req.body.proofPhotoUrl || '').slice(0, 500);
+      booking.deliveryNotes = String(req.body.deliveryNotes || '').trim().slice(0, 500);
+      booking.deliveredAt = new Date();
+    }
     booking.status = status;
     await booking.save();
 
@@ -615,6 +626,7 @@ router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRou
       await sendNotification(booking.user, {
         title,
         message: `${booking.transportProviderName || 'Msafirishaji'}: ${booking.pickupLocation} → ${booking.dropoffLocation}` +
+          (status === 'completed' && booking.recipientName ? `. Imepokelewa na ${booking.recipientName}` : '') +
           (status === 'cancelled' && reason ? `. Sababu: ${reason}` : ''),
         type: 'order',
         link: '/transport',
