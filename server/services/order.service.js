@@ -79,7 +79,8 @@ const orderAmount = (order) => {
 const canPayOrder = (order) =>
   PAYABLE_STATUSES.includes(order.status) &&
   order.paymentStatus !== 'paid' &&
-  order.paymentStatus !== 'processing';
+  order.paymentStatus !== 'processing' &&
+  order.paymentStatus !== 'refunded';
 
 // The approval status after a (possibly partial) approval.
 const deriveApprovalStatus = ({ requestedQuantity, approvedQuantity }) => {

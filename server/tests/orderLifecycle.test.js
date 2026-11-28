@@ -99,6 +99,7 @@ test('only live, unpaid orders can be paid', () => {
   assert.strictEqual(canPayOrder({ status: 'approved', paymentStatus: 'failed' }), true);
   assert.strictEqual(canPayOrder({ status: 'pending', paymentStatus: 'processing' }), false);
   assert.strictEqual(canPayOrder({ status: 'approved', paymentStatus: 'paid' }), false);
+  assert.strictEqual(canPayOrder({ status: 'approved', paymentStatus: 'refunded' }), false);
   for (const status of ['delivered', 'completed', 'rejected', 'expired', 'disputed', 'cancelled']) {
     assert.strictEqual(canPayOrder({ status, paymentStatus: 'unpaid' }), false, status);
   }

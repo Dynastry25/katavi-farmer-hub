@@ -243,6 +243,8 @@ router.post('/pay', requireRole('buyer', 'farmer', 'seller', 'admin'), auditRout
       return res.status(400).json({
         message: blocked.paymentStatus === 'paid'
           ? 'Agizo limekwisha lipwa'
+          : blocked.paymentStatus === 'refunded'
+          ? 'Malipo ya agizo hili yamerejeshwa'
           : `Agizo hili haliko kwenye hali ya kulipiwa (${blocked.status})`,
       });
     }
