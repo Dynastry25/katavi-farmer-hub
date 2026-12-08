@@ -236,6 +236,7 @@ app.use('/api/v1/questions', require('./routes/questions'));
 app.use('/api/v1/upload', uploadLimiter, require('./routes/upload'));
 app.use('/api/v1/admin', require('./routes/admin'));
 app.use('/api/v1/market-prices', require('./routes/marketPrices'));
+app.use('/api/v1/official-sources', require('./routes/officialSources'));
 app.use('/api/v1/notifications', require('./routes/notifications'));
 app.use('/api/v1/ratings', require('./routes/ratings'));
 app.use('/api/v1/weather', require('./routes/weather'));
@@ -361,6 +362,26 @@ const expiryJob = process.env.DISABLE_CRON === 'true'
 // Background worker for queued PDF and report jobs.
 const jobWorker = process.env.DISABLE_CRON === 'true' ? null : jobQueue.startWorker();
 
+// Official prices: fetch the Ministry of Agriculture weekly bulletin, parse its
+// tables and store the figures as MarketPrice rows. Runs once at start-up (a
+// snapshot younger than OFFICIAL_SYNC_MIN_HOURS is reused) and then daily.
+const officialSources = require('./services/officialSources.service');
+const officialPricesJob = process.env.DISABLE_CRON === 'true'
+  ? null
+  : cron.schedule(process.env.OFFICIAL_SOURCES_CRON || '20 5 * * *', async () => {
+      try {
+        await officialSources.syncOfficialPrices({ reason: 'cron' });
+      } catch (err) {
+        logger.error('Official prices job failed', { error: err });
+      }
+    });
+
+if (process.env.DISABLE_CRON !== 'true' && process.env.OFFICIAL_SOURCES_ON_START !== 'false') {
+  officialSources.syncOfficialPrices({ reason: 'startup' }).catch((err) => {
+    logger.error('Official prices start-up sync failed', { error: err });
+  });
+}
+
 let shuttingDown = false;
 const shutdown = async (signal) => {
   if (shuttingDown) return;
@@ -372,6 +393,7 @@ const shutdown = async (signal) => {
 
   try {
     if (expiryJob) expiryJob.stop();
+    if (officialPricesJob) officialPricesJob.stop();
     if (jobWorker) jobQueue.stopWorker();
     await cache.close();
     await new Promise((resolve) => io.close(resolve));

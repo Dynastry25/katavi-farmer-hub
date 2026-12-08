@@ -755,31 +755,11 @@ const seedDB = async () => {
 
     console.log('Mazungumzo yameundwa');
 
-    // Create market prices (siku 3 zilizopita — kwa ajili ya ticker kutofautisha kupanda/kushuka)
-    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    await MarketPrice.create([
-      // Historical (previous) prices
-      { cropName: 'Mahindi', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 1150, unit: 'kg', dateRecorded: sevenDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Mpunga', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 2600, unit: 'kg', dateRecorded: sevenDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Maharage', category: 'legumes', region: 'Katavi', district: 'Mlele', pricePerUnit: 2900, unit: 'kg', dateRecorded: sevenDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Viazi', category: 'tubers', region: 'Katavi', district: 'Mpanda', pricePerUnit: 850, unit: 'kg', dateRecorded: sevenDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Alizeti', category: 'oilseeds', region: 'Katavi', district: 'Mlele', pricePerUnit: 1750, unit: 'kg', dateRecorded: sevenDaysAgo, recordedBy: users[3]._id },
-      // Mid (siku 3 zilizopita)
-      { cropName: 'Mahindi', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 1180, unit: 'kg', dateRecorded: threeDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Mpunga', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 2550, unit: 'kg', dateRecorded: threeDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Maharage', category: 'legumes', region: 'Katavi', district: 'Mlele', pricePerUnit: 2950, unit: 'kg', dateRecorded: threeDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Viazi', category: 'tubers', region: 'Katavi', district: 'Mpanda', pricePerUnit: 830, unit: 'kg', dateRecorded: threeDaysAgo, recordedBy: users[3]._id },
-      { cropName: 'Alizeti', category: 'oilseeds', region: 'Katavi', district: 'Mlele', pricePerUnit: 1780, unit: 'kg', dateRecorded: threeDaysAgo, recordedBy: users[3]._id },
-      // Current (leo)
-      { cropName: 'Mahindi', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 1200, unit: 'kg', dateRecorded: new Date(), recordedBy: users[3]._id },
-      { cropName: 'Mpunga', category: 'cereals', region: 'Katavi', district: 'Mpanda', pricePerUnit: 2500, unit: 'kg', dateRecorded: new Date(), recordedBy: users[3]._id },
-      { cropName: 'Maharage', category: 'legumes', region: 'Katavi', district: 'Mlele', pricePerUnit: 3000, unit: 'kg', dateRecorded: new Date(), recordedBy: users[3]._id },
-      { cropName: 'Viazi', category: 'tubers', region: 'Katavi', district: 'Mpanda', pricePerUnit: 800, unit: 'kg', dateRecorded: new Date(), recordedBy: users[3]._id },
-      { cropName: 'Alizeti', category: 'oilseeds', region: 'Katavi', district: 'Mlele', pricePerUnit: 1800, unit: 'kg', dateRecorded: new Date(), recordedBy: users[3]._id },
-    ]);
-
-    console.log('Bei za soko zimeundwa');
+    // Bei za soko hazijawekwa hapa: `services/officialSources.service.js`
+    // huvuta taarifa ya wiki ya Wizara ya Kilimo (kilimo.go.tz), kuisoma na
+    // kuhifadhi bei halisi zenye chanzo `kilimo.go.tz`. Kuweka bei za
+    // majaribio hapa kungaleta namba zisizo za soko halisi kwenye ticker.
+    console.log('Bei za soko: zitatoka kwenye bulletin ya Wizara ya Kilimo');
 
     // Create price limits (kudhibiti mfumuko wa bei)
     await PriceLimit.create([

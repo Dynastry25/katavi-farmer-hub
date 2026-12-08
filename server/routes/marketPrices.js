@@ -76,17 +76,31 @@ router.get('/baselines', async (req, res) => {
   }
 });
 
-// GET /api/v1/market-prices/ticker — latest vs previous price per crop for scrolling ticker
+// GET /api/v1/market-prices/ticker — latest vs previous price per crop for scrolling ticker.
+// Prices are averaged per crop and per day across every market that reported,
+// so a ticker row is the national picture instead of one arbitrary region.
 router.get('/ticker', async (req, res) => {
   try {
     const rows = await cache.remember(TICKER_KEY, cache.TTL.PRICE, () => MarketPrice.aggregate([
-      { $sort: { cropName: 1, dateRecorded: -1 } },
+      { $match: { pricePerUnit: { $gt: 0 } } },
       {
         $group: {
-          _id: '$cropName',
+          _id: {
+            cropName: '$cropName',
+            day: { $dateTrunc: { date: '$dateRecorded', unit: 'day' } },
+          },
+          price: { $avg: '$pricePerUnit' },
           category: { $first: '$category' },
           unit: { $first: '$unit' },
-          prices: { $push: { price: '$pricePerUnit', date: '$dateRecorded' } },
+        },
+      },
+      { $sort: { '_id.day': -1 } },
+      {
+        $group: {
+          _id: '$_id.cropName',
+          category: { $first: '$category' },
+          unit: { $first: '$unit' },
+          prices: { $push: { price: { $round: ['$price', 0] }, date: '$_id.day' } },
         },
       },
       {
