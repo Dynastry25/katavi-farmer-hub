@@ -42,6 +42,10 @@ const summarizeSeason = ({ plantings = [], activities = [] }) => {
   const estimated = plantings.reduce((sum, row) => sum + (Number(row.estimatedYieldKg) || 0), 0);
   const actual = plantings.reduce((sum, row) => sum + (Number(row.actualYieldKg) || 0), 0);
   const harvested = plantings.filter((row) => row.status === 'harvested').length;
+  const revenue = plantings.reduce(
+    (sum, row) => sum + (Number(row.actualYieldKg) || 0) * (Number(row.pricePerKg) || 0),
+    0,
+  );
   const { totalCost, byType } = activityTotals(activities);
 
   return {
@@ -53,6 +57,8 @@ const summarizeSeason = ({ plantings = [], activities = [] }) => {
     // Negative means the harvest fell short of the estimate.
     yieldGapKg: round2(actual - estimated),
     totalCost: round2(totalCost),
+    revenue: round2(revenue),
+    profit: round2(revenue - totalCost),
     costPerAcre: acres > 0 ? round2(totalCost / acres) : 0,
     costByType: byType,
   };

@@ -16,6 +16,14 @@ const plantingSchema = new mongoose.Schema({
   // Yield is recorded in kilograms; the API converts to bags for display.
   estimatedYieldKg: { type: Number, default: 0, min: 0 },
   actualYieldKg: { type: Number, default: 0, min: 0 },
+  // Harvest sale details (prototype screen 29 — harvest records).
+  pricePerKg: { type: Number, default: 0, min: 0 },
+  qualityGrade: { type: String, enum: ['', 'A', 'B', 'C'], default: '' },
+  destination: {
+    type: String,
+    enum: ['', 'storage', 'market', 'home', 'other'],
+    default: '',
+  },
   notes: { type: String, default: '', maxlength: 1000 },
 }, { timestamps: true });
 

@@ -20,6 +20,8 @@ const {
 } = require('../services/farm.service');
 
 const FARM_ROLES = ['farmer', 'seller', 'admin'];
+const QUALITY_GRADES = ['', 'A', 'B', 'C'];
+const HARVEST_DESTINATIONS = ['', 'storage', 'market', 'home', 'other'];
 
 const numberOr = (value, fallback = 0) => {
   const numeric = Number(value);
@@ -107,7 +109,7 @@ router.get('/summary', auth, requireRole(...FARM_ROLES), async (req, res) => {
   try {
     const filter = ownerFilter(req);
     const [plantings, activities] = await Promise.all([
-      Planting.find(filter).select('cropName season acres plantingDate status estimatedYieldKg actualYieldKg').limit(2000).lean(),
+      Planting.find(filter).select('cropName season acres plantingDate status estimatedYieldKg actualYieldKg pricePerKg').limit(2000).lean(),
       FarmActivity.find(filter).select('planting date type cost').limit(5000).lean(),
     ]);
 
@@ -117,6 +119,87 @@ router.get('/summary', auth, requireRole(...FARM_ROLES), async (req, res) => {
     });
   } catch (error) {
     console.error('Farm summary error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/v1/farms/performance — production, cost, revenue and yield per plot.
+router.get('/performance', auth, requireRole(...FARM_ROLES), async (req, res) => {
+  try {
+    const filter = ownerFilter(req);
+    const [plantings, activities, farms, plots] = await Promise.all([
+      Planting.find(filter)
+        .select('farm plot cropName season acres status harvestDate actualYieldKg pricePerKg qualityGrade destination')
+        .limit(2000)
+        .lean(),
+      FarmActivity.find(filter).select('type cost').limit(5000).lean(),
+      Farm.find(filter).select('name').lean(),
+      FarmPlot.find(filter).select('name sizeAcres farm').lean(),
+    ]);
+
+    const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
+    const farmNames = new Map(farms.map((farm) => [String(farm._id), farm.name || '']));
+    const plotNames = new Map(plots.map((plot) => [String(plot._id), plot.name || '']));
+
+    const harvests = plantings
+      .filter((row) => row.status === 'harvested')
+      .map((row) => {
+        const quantityKg = Number(row.actualYieldKg) || 0;
+        const pricePerKg = Number(row.pricePerKg) || 0;
+        return {
+          plantingId: row._id,
+          plotId: row.plot ? String(row.plot) : '',
+          cropName: row.cropName,
+          season: row.season || '',
+          farmName: farmNames.get(String(row.farm)) || '',
+          plotName: plotNames.get(String(row.plot)) || '',
+          quantityKg: round2(quantityKg),
+          pricePerKg: round2(pricePerKg),
+          revenue: round2(quantityKg * pricePerKg),
+          qualityGrade: row.qualityGrade || '',
+          destination: row.destination || '',
+          harvestDate: row.harvestDate || null,
+        };
+      })
+      .sort((a, b) => new Date(b.harvestDate || 0) - new Date(a.harvestDate || 0));
+
+    const { totalCost, byType } = activityTotals(activities);
+    const revenue = harvests.reduce((sum, row) => sum + row.revenue, 0);
+    const productionKg = harvests.reduce((sum, row) => sum + row.quantityKg, 0);
+    const acres = plantings.reduce((sum, row) => sum + (Number(row.acres) || 0), 0);
+
+    const yieldByPlot = plots
+      .map((plot) => {
+        const kg = harvests
+          .filter((row) => row.plotId === String(plot._id))
+          .reduce((sum, row) => sum + row.quantityKg, 0);
+        const size = Number(plot.sizeAcres) || 0;
+        return {
+          plotId: plot._id,
+          name: plot.name || '',
+          sizeAcres: round2(size),
+          productionKg: round2(kg),
+          yieldPerAcre: size > 0 ? round2(kg / size) : 0,
+        };
+      })
+      .filter((row) => row.productionKg > 0);
+
+    res.json({
+      generatedAt: new Date(),
+      totals: {
+        productionKg: round2(productionKg),
+        harvests: harvests.length,
+        acres: round2(acres),
+        cost: round2(totalCost),
+        revenue: round2(revenue),
+        profit: round2(revenue - totalCost),
+      },
+      costByType: byType,
+      yieldByPlot,
+      harvests,
+    });
+  } catch (error) {
+    console.error('Farm performance error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
@@ -406,6 +489,13 @@ router.post('/plantings', auth, requireRole(...FARM_ROLES), auditRoute({
       expectedHarvestDate: dateOrNull(req.body.expectedHarvestDate),
       status: req.body.status || 'planned',
       estimatedYieldKg: numberOr(req.body.estimatedYieldKg),
+      pricePerKg: numberOr(req.body.pricePerKg),
+      qualityGrade: QUALITY_GRADES.includes(String(req.body.qualityGrade ?? ''))
+        ? String(req.body.qualityGrade ?? '')
+        : '',
+      destination: HARVEST_DESTINATIONS.includes(String(req.body.destination ?? ''))
+        ? String(req.body.destination ?? '')
+        : '',
       notes: String(req.body.notes || '').slice(0, 1000),
     });
 
@@ -444,6 +534,15 @@ router.put('/plantings/:id', auth, requireRole(...FARM_ROLES), auditRoute({
     }
     if (body.actualYieldKg !== undefined) {
       planting.actualYieldKg = numberOr(body.actualYieldKg, planting.actualYieldKg);
+    }
+    if (body.pricePerKg !== undefined) {
+      planting.pricePerKg = numberOr(body.pricePerKg, planting.pricePerKg);
+    }
+    if (body.qualityGrade !== undefined && QUALITY_GRADES.includes(String(body.qualityGrade))) {
+      planting.qualityGrade = String(body.qualityGrade);
+    }
+    if (body.destination !== undefined && HARVEST_DESTINATIONS.includes(String(body.destination))) {
+      planting.destination = String(body.destination);
     }
     if (body.notes !== undefined) planting.notes = String(body.notes).slice(0, 1000);
     if (planting.status === 'harvested' && !planting.harvestDate) {
