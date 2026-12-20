@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const router = express.Router();
 const Farm = require('../models/Farm');
+const { OWNERSHIP_TYPES, LAND_USE_TYPES } = require('../models/Farm');
 const FarmPlot = require('../models/FarmPlot');
 const Planting = require('../models/Planting');
 const FarmActivity = require('../models/FarmActivity');
@@ -54,6 +55,12 @@ const farmPayload = (body = {}) => {
   if (body.village !== undefined) payload.village = String(body.village).trim();
   if (body.sizeAcres !== undefined) payload.sizeAcres = numberOr(body.sizeAcres);
   if (body.soilType !== undefined) payload.soilType = body.soilType;
+  if (body.ownership !== undefined && OWNERSHIP_TYPES.includes(body.ownership)) {
+    payload.ownership = body.ownership;
+  }
+  if (body.landUse !== undefined && LAND_USE_TYPES.includes(body.landUse)) {
+    payload.landUse = body.landUse;
+  }
   if (body.latitude !== undefined) {
     const value = Number(body.latitude);
     payload.latitude = Number.isFinite(value) && Math.abs(value) <= 90 ? value : null;
@@ -483,6 +490,7 @@ router.post('/plantings', auth, requireRole(...FARM_ROLES), auditRoute({
       farm: farm._id,
       plot: plot ? plot._id : null,
       cropName: String(cropName).trim().slice(0, 120),
+      variety: String(req.body.variety || '').trim().slice(0, 80),
       season: String(req.body.season || seasonOf(plantingDate)).slice(0, 20),
       acres: numberOr(req.body.acres, numberOr(plot?.sizeAcres, 0)),
       plantingDate,
@@ -521,6 +529,7 @@ router.put('/plantings/:id', auth, requireRole(...FARM_ROLES), auditRoute({
 
     const body = req.body || {};
     if (body.cropName !== undefined) planting.cropName = String(body.cropName).trim().slice(0, 120);
+    if (body.variety !== undefined) planting.variety = String(body.variety).trim().slice(0, 80);
     if (body.season !== undefined) planting.season = String(body.season).slice(0, 20);
     if (body.acres !== undefined) planting.acres = numberOr(body.acres, planting.acres);
     if (body.status !== undefined) planting.status = body.status;
@@ -797,6 +806,7 @@ router.post('/:id/plots', auth, requireRole(...FARM_ROLES), auditRoute({
       name: name.slice(0, 120),
       sizeAcres: numberOr(req.body.sizeAcres),
       soilType: req.body.soilType || '',
+      waterSource: String(req.body.waterSource || '').trim().slice(0, 60),
       notes: String(req.body.notes || '').slice(0, 500),
     });
 
@@ -828,6 +838,7 @@ router.put('/:id/plots/:plotId', auth, requireRole(...FARM_ROLES), auditRoute({
     if (body.name !== undefined) plot.name = String(body.name).trim().slice(0, 120);
     if (body.sizeAcres !== undefined) plot.sizeAcres = numberOr(body.sizeAcres, plot.sizeAcres);
     if (body.soilType !== undefined) plot.soilType = body.soilType;
+    if (body.waterSource !== undefined) plot.waterSource = String(body.waterSource).trim().slice(0, 60);
     if (body.notes !== undefined) plot.notes = String(body.notes).slice(0, 500);
     if (body.isActive !== undefined) plot.isActive = Boolean(body.isActive);
     await plot.save();

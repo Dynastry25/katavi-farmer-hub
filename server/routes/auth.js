@@ -473,6 +473,10 @@ router.put('/profile', auth, auditRoute({ action: 'update_profile', category: 'a
       district: user.district,
       ward: user.ward,
       village: user.village,
+      village: user.village,
+      bio: user.bio,
+      skills: user.skills || [],
+      availability: user.availability || '',
       farmSize: user.farmSize,
       farmLocation: user.farmLocation,
       crops: user.crops,
@@ -482,6 +486,13 @@ router.put('/profile', auth, auditRoute({ action: 'update_profile', category: 'a
       experience: user.experience,
       profilePicture: user.profilePicture,
       rating: user.rating,
+      creditScore: user.creditScore,
+      trustScore: user.trustScore,
+      isVerified: user.isVerified,
+      phoneVerified: user.phoneVerified,
+      twoFactorEnabled: user.twoFactorEnabled,
+      verifiedRoles: user.verifiedRoles || [],
+      registrationDate: user.createdAt,
     });
   } catch (error) {
     console.error('Profile update error:', error);

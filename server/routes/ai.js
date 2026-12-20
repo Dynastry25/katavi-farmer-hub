@@ -6,40 +6,6 @@ const { assertPublicUrl, fetchPublicBuffer } = require('../utils/safeUrl');
 
 const MAX_DATA_URL_BYTES = 5 * 1024 * 1024;
 
-const MOCK_DISEASES = [
-  {
-    crop: 'general',
-    issues: ['Ukungu wa majani (Leaf Blight)', 'Kutu ya majani (Leaf Rust)'],
-    confidence: 0.72,
-    recommendation: 'Ondoa majani yaliyoathirika, panga mpangilio wa kumwagilia asubuhi, na tafuta ushauri wa mtaalamu wa kilimo wa eneo lako.',
-    action: 'Njia bora: kunyunyizia dawa ya kuvu yenye kuthibitishwa na kudhibiti unyevunyevu.',
-  },
-  {
-    crop: 'maize',
-    cropLabel: 'Mahindi',
-    issues: ['Kasoro ya Maggots ya shina', 'Ukungu wa majani ya mahindi (Northern Leaf Blight)'],
-    confidence: 0.81,
-    recommendation: 'Angalia mizizi na shina, tumia mbegu zilizoidhinishwa na mzunguko wa mazao ili kupunguza maambukizi.',
-    action: 'Mwagilia kwa kiasi na epuka kumwagilia jioni.',
-  },
-  {
-    crop: 'rice',
-    cropLabel: 'Mpunga',
-    issues: ['Dhara la Mchele (Rice Blast)', 'Brown Spot'],
-    confidence: 0.79,
-    recommendation: 'Dhibiti uwiano wa maji, punguza mbolea ya nitrojeni, na chagua aina za mpunga zinazostahimili magonjwa.',
-    action: 'Fanya ufuatiliaji wa mara kwa mara na uondoe mabaki ya mazao.',
-  },
-  {
-    crop: 'beans',
-    cropLabel: 'Maharage',
-    issues: ['Kutu ya Maharage (Bean Rust)', 'Angular Leaf Spot'],
-    confidence: 0.76,
-    recommendation: 'Tumia aina zinazostahimili kutu, na zoea mzunguko wa mazao kwa msimu mwingine.',
-    action: 'Weka mbolea kwa uwiano na fuata ratiba ya ukaguzi kila wiki.',
-  },
-];
-
 const DETECTION_PROMPT = `Wewe ni mtaalamu wa kutambua magonjwa ya mazao (crop diseases) kwa wakulima wadogo wa Tanzania.
 Chambua picha ya zao/majani uliyopewa. Jibu kwa JSON PEKEE (hakuna maandishi mengine), muundo huu Halisi:
 {"crop":"msingi-wa-latini","cropLabel":"Jina la zao kwa Kiswahili","issues":["magonjwa yanayoshukiwa"],"recommendation":"ushauri kwa Kiswahili rahisi","action":"hatua ya hatimaye kwa Kiswahili rahisi","confidence":"0.00 mpaka 1.00"}
@@ -222,20 +188,8 @@ router.post('/crop-detect', auth, async (req, res) => {
       }
     }
 
-    const candidate = MOCK_DISEASES.find(d => d.crop === (cropHint || '').toLowerCase().trim())
-      || MOCK_DISEASES[0];
-
-    res.json({
-      detection: {
-        crop: candidate.cropLabel || 'Zao lisilojulikana',
-        issues: candidate.issues,
-        recommendation: candidate.recommendation,
-        action: candidate.action,
-        confidence: candidate.confidence,
-        note: 'Uchambuzi huu ni wa majaribio (mock) — pata uthibitisho kwa mtaalamu wa kilimo.',
-      },
-      source: 'mock',
-      mocked: true,
+    res.status(503).json({
+      message: 'Huduma ya uchunguzi wa mimea haipo kwenye seva kwa sasa.',
     });
   } catch (error) {
     console.error('Crop detect error:', error);

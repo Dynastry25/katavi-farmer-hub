@@ -11,6 +11,7 @@ const farmPlotSchema = new mongoose.Schema({
     enum: ['', ...SOIL_TYPES],
     default: '',
   },
+  waterSource: { type: String, default: '', maxlength: 60 },
   notes: { type: String, default: '', maxlength: 500 },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });

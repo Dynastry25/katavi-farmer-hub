@@ -7,6 +7,7 @@ const plantingSchema = new mongoose.Schema({
   farm: { type: mongoose.Schema.Types.ObjectId, ref: 'Farm', required: true },
   plot: { type: mongoose.Schema.Types.ObjectId, ref: 'FarmPlot', default: null },
   cropName: { type: String, required: true, trim: true, maxlength: 120 },
+  variety: { type: String, default: '', trim: true, maxlength: 80 },
   season: { type: String, default: '', trim: true, maxlength: 20 },
   acres: { type: Number, default: 0, min: 0, max: 100000 },
   plantingDate: { type: Date, default: null },

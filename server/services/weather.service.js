@@ -47,7 +47,7 @@ const getConfig = async () => {
 const buildForecastUrl = (lat, lon, days, config) => {
   const baseUrl = (config && config.baseUrl) || 'https://api.open-meteo.com/v1/forecast';
   const key = config && config.apiKey ? `&apikey=${encodeURIComponent(config.apiKey)}` : '';
-  return `${baseUrl}?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code,uv_index,precipitation&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&timezone=Africa/Dar_es_Salaam&forecast_days=${days}${key}`;
+  return `${baseUrl}?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code,uv_index,precipitation&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset,uv_index_max&timezone=Africa/Dar_es_Salaam&forecast_days=${days}${key}`;
 };
 
 const fetchWeatherByCoords = async (lat, lon, days = 7) => {
@@ -67,6 +67,7 @@ const fetchWeatherByCoords = async (lat, lon, days = 7) => {
   const result = {
     current: {
       temperature: data.current?.temperature_2m,
+      apparentTemperature: data.current?.apparent_temperature,
       humidity: data.current?.relative_humidity_2m,
       windSpeed: data.current?.wind_speed_10m,
       weatherCode: data.current?.weather_code,
@@ -74,6 +75,14 @@ const fetchWeatherByCoords = async (lat, lon, days = 7) => {
       uvIndex: data.current?.uv_index,
       precipitation: data.current?.precipitation,
     },
+    hourly: (data.hourly?.time || []).map((time, i) => ({
+      time,
+      temperature: data.hourly.temperature_2m[i],
+      precipitationProbability: data.hourly.precipitation_probability?.[i],
+      precipitation: data.hourly.precipitation?.[i],
+      weatherCode: data.hourly.weather_code?.[i],
+      description: getWeatherDescription(data.hourly.weather_code?.[i]),
+    })),
     daily: data.daily?.time?.map((date, i) => ({
       date,
       maxTemp: data.daily.temperature_2m_max[i],
@@ -83,6 +92,9 @@ const fetchWeatherByCoords = async (lat, lon, days = 7) => {
       windSpeed: data.daily.wind_speed_10m_max[i],
       weatherCode: data.daily.weather_code[i],
       description: getWeatherDescription(data.daily.weather_code[i]),
+      sunrise: data.daily.sunrise?.[i] || null,
+      sunset: data.daily.sunset?.[i] || null,
+      uvIndexMax: data.daily.uv_index_max?.[i] ?? null,
     })) || [],
   };
 
@@ -110,4 +122,49 @@ const getFarmingAdvisory = (weatherCode, temperature) => {
   return advisories;
 };
 
-module.exports = { fetchWeatherByCoords, getWeatherDescription, getFarmingAdvisory, WMO_CODES, WEATHER_DESCRIPTIONS };
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', 'Jul', 'Ago', 'Sep', 'Okt', 'Nov', 'Des'];
+
+const shortDate = (iso) => {
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getDate()} ${SHORT_MONTHS[d.getMonth()]}`;
+};
+
+// Weather alerts derived from the 7-day forecast: heavy rain, strong wind, drought.
+const getWeatherAlerts = (daily = []) => {
+  const alerts = [];
+  const rainDays = daily.filter((d) => Number(d.precipitation || 0) >= 20);
+  if (rainDays.length) {
+    const peak = rainDays.reduce((a, b) => (Number(b.precipitation) > Number(a.precipitation) ? b : a));
+    alerts.push({
+      type: 'heavy_rain',
+      severity: 'danger',
+      title: 'Mvua kubwa',
+      message: `Mvua kubwa inatarajiwa ${shortDate(peak.date)} (${Math.round(peak.precipitation)} mm). Kinga mazao na fanya mifereji ya maji.`,
+      date: peak.date,
+    });
+  }
+  const windDays = daily.filter((d) => Number(d.windSpeed || 0) >= 25);
+  if (windDays.length) {
+    const peak = windDays.reduce((a, b) => (Number(b.windSpeed) > Number(a.windSpeed) ? b : a));
+    alerts.push({
+      type: 'strong_wind',
+      severity: 'warning',
+      title: 'Upepo mkali',
+      message: `Upepo mkali unatarajiwa ${shortDate(peak.date)} (hadi ${Math.round(peak.windSpeed)} km/h). Imarisha mimea mirefu na simamisha unyunyiziaji.`,
+      date: peak.date,
+    });
+  }
+  const weekRain = daily.reduce((sum, d) => sum + Number(d.precipitation || 0), 0);
+  if (daily.length && weekRain < 2) {
+    alerts.push({
+      type: 'drought',
+      severity: 'warning',
+      title: 'Ukame',
+      message: 'Mvua ni ndogo sana katika siku 7 zijazo. Mwagilia mazao na chelewesha kupanda.',
+    });
+  }
+  return alerts;
+};
+
+module.exports = { fetchWeatherByCoords, getWeatherDescription, getFarmingAdvisory, getWeatherAlerts, WMO_CODES, WEATHER_DESCRIPTIONS };

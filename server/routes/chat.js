@@ -4,8 +4,10 @@ const mongoose = require('mongoose');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
+const Order = require('../models/Order');
 const { auth } = require('../middleware/auth');
 const { pickConversationName } = require('../services/chatNaming.service');
+const { orderAmount } = require('../services/order.service');
 
 const PRESENCE_WINDOW_MS = 60 * 1000;
 const PRESENCE_TOUCH_MS = 20 * 1000;
@@ -317,20 +319,69 @@ router.post('/messages', auth, async (req, res) => {
       return res.status(403).json({ message: 'Huna ruhusa ya kutuma hapa' });
     }
 
+    const allowedTypes = ['text', 'file', 'audio', 'offer', 'order', 'location'];
+    const type = allowedTypes.includes(req.body.type) ? req.body.type : 'text';
+    const rawMeta = req.body.meta && typeof req.body.meta === 'object' && !Array.isArray(req.body.meta)
+      ? req.body.meta
+      : {};
     const text = typeof req.body.text === 'string' ? req.body.text.trim() : '';
     const fileName = typeof req.body.fileName === 'string' ? req.body.fileName : '';
-    if (!text && !fileName) {
+    const audioUrl = typeof req.body.audioUrl === 'string' ? req.body.audioUrl : '';
+    const audioDuration = Number(req.body.audioDuration) || 0;
+
+    if (type === 'audio') {
+      if (audioDuration <= 0 && !audioUrl) {
+        return res.status(400).json({ message: 'Ujumbe wa sauti hauna urefu' });
+      }
+    } else if (type === 'offer') {
+      const offer = rawMeta.offer;
+      if (!offer || typeof offer !== 'object' || !offer.title || !(Number(offer.unitPrice) > 0)) {
+        return res.status(400).json({ message: 'Taarifa za ofa hazijakamilika' });
+      }
+    } else if (type === 'order') {
+      if (!rawMeta.order || typeof rawMeta.order !== 'object') {
+        return res.status(400).json({ message: 'Taarifa za oda hazijakamilika' });
+      }
+    } else if (type === 'location') {
+      const loc = rawMeta.location;
+      if (!loc || typeof loc !== 'object' || loc.lat === undefined || loc.lng === undefined) {
+        return res.status(400).json({ message: 'Mahali hakuna viwianishi' });
+      }
+    } else if (!text && !fileName) {
       return res.status(400).json({ message: 'Ujumbe hauwezi kuwa tupu' });
     }
+
+    const offerTitle = type === 'offer' ? String(rawMeta.offer.title || '').trim() : '';
+    const orderCode = type === 'order' ? String(rawMeta.order.code || rawMeta.order.orderId || '').trim() : '';
+    const locationTitle = type === 'location' ? String(rawMeta.location.title || 'Mahali').trim() : '';
+    const storedText = text || (type === 'audio'
+      ? 'Ujumbe wa sauti'
+      : type === 'offer'
+        ? offerTitle
+        : type === 'location'
+          ? locationTitle
+          : '');
+    const previewByType = {
+      audio: '🎤 Ujumbe wa sauti',
+      offer: `🏷️ Ofa maalum${offerTitle ? `: ${offerTitle}` : ''}`,
+      order: `📦 Oda${orderCode ? ` ${orderCode}` : ''}`,
+      location: `📍 ${locationTitle}`,
+    };
+    const preview = ['text', 'file'].includes(type)
+      ? (text || fileName)
+      : previewByType[type];
 
     const message = await Message.create({
       conversation: conversation._id,
       sender: req.user._id,
       senderName: req.user.name,
-      text,
-      type: req.body.type || 'text',
+      text: storedText,
+      type,
       fileName,
       fileSize: req.body.fileSize || '',
+      audioUrl,
+      audioDuration,
+      meta: type === 'text' ? {} : rawMeta,
       time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
     });
 
@@ -342,7 +393,7 @@ router.post('/messages', auth, async (req, res) => {
     await Conversation.updateOne(
       { _id: conversation._id },
       {
-        $set: { lastMessage: text || fileName, lastTime: message.time },
+        $set: { lastMessage: preview || storedText || fileName, lastTime: message.time },
         $inc: unread,
         $unset: { [`typingBy.${str(req.user._id)}`]: 1 },
       }
@@ -353,6 +404,107 @@ router.post('/messages', auth, async (req, res) => {
       delivered: false,
       read: false,
     });
+  } catch (error) {
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/chat/messages/:id/respond — accept or reject a special offer.
+router.post('/messages/:id/respond', auth, async (req, res) => {
+  try {
+    const action = req.body.action === 'accept'
+      ? 'accept'
+      : req.body.action === 'reject'
+        ? 'reject'
+        : '';
+    if (!action) {
+      return res.status(400).json({ message: 'Jibu si sahihi' });
+    }
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Ujumbe haupatikani' });
+    }
+    const message = await Message.findById(req.params.id);
+    if (!message || message.type !== 'offer') {
+      return res.status(404).json({ message: 'Ofa haipatikani' });
+    }
+    if (str(message.sender) === str(req.user._id)) {
+      return res.status(403).json({ message: 'Huwezi kujibu ofa yako' });
+    }
+    const conversation = await Conversation.findById(message.conversation);
+    if (!conversation || !isMember(conversation, req.user._id)) {
+      return res.status(403).json({ message: 'Huna ruhusa ya kujibu hapa' });
+    }
+
+    const meta = message.meta && typeof message.meta === 'object' ? { ...message.meta } : {};
+    const offer = meta.offer && typeof meta.offer === 'object' ? { ...meta.offer } : {};
+    if (offer.status && offer.status !== 'pending') {
+      return res.status(400).json({ message: 'Ofa hii imekwisha jibiwa' });
+    }
+    offer.status = action === 'accept' ? 'accepted' : 'rejected';
+    offer.respondedBy = req.user._id;
+    offer.respondedAt = new Date().toISOString();
+    meta.offer = offer;
+    message.meta = meta;
+    message.markModified('meta');
+    await message.save();
+
+    const verb = action === 'accept' ? 'amekubali' : 'amekataa';
+    const label = offer.title ? `ofa: ${offer.title}` : 'ofa';
+    const time = new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' });
+    const systemMessage = await Message.create({
+      conversation: conversation._id,
+      sender: req.user._id,
+      senderName: req.user.name,
+      text: `${req.user.name} ${verb} ${label}`,
+      type: 'system',
+      meta: { offerResponse: action, offerMessageId: message._id },
+      time,
+    });
+
+    const unread = {};
+    otherParticipants(conversation, req.user._id).forEach((participant) => {
+      unread[`unreadBy.${str(participant)}`] = 1;
+    });
+    await Conversation.updateOne(
+      { _id: conversation._id },
+      {
+        $set: { lastMessage: systemMessage.text, lastTime: time },
+        $inc: unread,
+        $unset: { [`typingBy.${str(req.user._id)}`]: 1 },
+      }
+    );
+
+    res.json({
+      message: { ...message.toObject(), delivered: true, read: Boolean(message.readAt) },
+      systemMessage: { ...systemMessage.toObject(), delivered: false, read: false },
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/chat/conversations/:id/order — latest order between the participants.
+router.get('/conversations/:id/order', auth, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Mazungumzo hayapatikani' });
+    }
+    const conversation = await Conversation.findById(req.params.id).lean();
+    if (!conversation) {
+      return res.status(404).json({ message: 'Mazungumzo hayapatikani' });
+    }
+    if (!isMember(conversation, req.user._id)) {
+      return res.status(403).json({ message: 'Huna ruhusa ya kuona mazungumzo haya' });
+    }
+    const peers = otherParticipants(conversation, req.user._id);
+    if (!peers.length) return res.json({ order: null });
+    const order = await Order.findOne({
+      $or: [
+        { buyer: req.user._id, farmer: { $in: peers } },
+        { farmer: req.user._id, buyer: { $in: peers } },
+      ],
+    }).sort({ createdAt: -1 }).lean();
+    res.json({ order: order ? { ...order, totalAmount: orderAmount(order) } : null });
   } catch (error) {
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }

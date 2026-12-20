@@ -1,6 +1,6 @@
 const WeatherConfig = require('../models/WeatherConfig');
 const WeatherZone = require('../models/WeatherZone');
-const { fetchWeatherByCoords, getFarmingAdvisory } = require('../services/weather.service');
+const { fetchWeatherByCoords, getFarmingAdvisory, getWeatherAlerts } = require('../services/weather.service');
 
 exports.getForecast = async (req, res) => {
   try {
@@ -10,7 +10,8 @@ exports.getForecast = async (req, res) => {
     }
     const data = await fetchWeatherByCoords(Number(lat), Number(lon), Math.min(Number(days) || 7, 7));
     const advisories = getFarmingAdvisory(data.current.weatherCode, data.current.temperature);
-    res.json({ ...data, advisories });
+    const alerts = getWeatherAlerts(data.daily);
+    res.json({ ...data, advisories, alerts });
   } catch (error) {
     console.error('Weather forecast error:', error);
     res.status(502).json({ message: 'Hitilafu imetokea wakati wa kupata hali ya hewa' });
