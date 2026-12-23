@@ -1,6 +1,28 @@
+const nodemailer = require('nodemailer');
 const resendConfig = require('../config/resend');
 
 const OTP_MINUTES = 5;
+
+const smtpConfig = () => {
+  const host = process.env.SMTP_HOST || '';
+  const user = process.env.SMTP_USER || '';
+  const pass = process.env.SMTP_PASS || '';
+  const port = Number(process.env.SMTP_PORT || 465);
+  const secure = process.env.SMTP_SECURE
+    ? !['false', '0', 'no'].includes(String(process.env.SMTP_SECURE).toLowerCase())
+    : port === 465;
+
+  return {
+    configured: Boolean(host && user && pass),
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from: process.env.SMTP_FROM || `Katavi E-Kilimo <${user}>`,
+    replyTo: process.env.SMTP_REPLY_TO || user,
+  };
+};
 
 const PURPOSE_COPY = {
   register: {
@@ -90,9 +112,33 @@ const sendEmail = async ({ to, subject, html, text }) => {
     return { success: false, skipped: true, reason: 'invalid_recipient', to: recipient };
   }
 
+  const smtp = smtpConfig();
+  if (smtp.configured) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.secure,
+        auth: { user: smtp.user, pass: smtp.pass },
+      });
+      const info = await transporter.sendMail({
+        from: smtp.from,
+        to: recipient,
+        replyTo: smtp.replyTo,
+        subject,
+        html,
+        text,
+      });
+      return { success: true, id: info.messageId || null, to: recipient, via: 'smtp' };
+    } catch (error) {
+      console.error('[EMAIL] SMTP error:', error.message);
+      return { success: false, to: recipient, error: error.message };
+    }
+  }
+
   const cfg = resendConfig();
   if (!cfg.configured) {
-    // No RESEND_API_KEY — log the message instead of calling Resend.
+    // No SMTP or RESEND_API_KEY — log the message instead of sending.
     console.log(`[EMAIL][MOCK] To ${recipient}: ${subject}`);
     return { mock: true, success: true, to: recipient };
   }
