@@ -7,6 +7,8 @@ const { auth } = require('../middleware/auth');
 const { requireRole, requirePermission, STAFF_ROLES } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
 const { buildListEnvelope } = require('../services/listResponse.service');
+const { sendNotification } = require('../services/notification.service');
+const { applyDisbursement, applyRepayment } = require('../services/loan.service');
 
 // GET /api/loans
 router.get('/', async (req, res) => {
@@ -144,6 +146,93 @@ router.put('/applications/:id', auth, auditRoute({
     });
     res.json(application);
   } catch (error) {
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/loans/applications/:id/disburse — finance hands the approved
+// loan to the farmer. Only an approved loan can be disbursed once.
+router.post('/applications/:id/disburse', auth, requirePermission('loans.moderate'), auditRoute({
+  action: 'disburse_loan',
+  category: 'loan',
+  targetType: 'LoanApplication',
+  details: (req) => ({ method: String(req.body?.method || '').slice(0, 40) }),
+}), async (req, res) => {
+  try {
+    const application = mongoose.isValidObjectId(req.params.id)
+      ? await LoanApplication.findById(req.params.id)
+      : null;
+    if (!application) return res.status(404).json({ message: 'Ombi hili halipatikani' });
+
+    const result = applyDisbursement(application, {
+      method: req.body.method,
+      reference: req.body.reference,
+    });
+    if (result.error) return res.status(400).json({ message: result.error });
+
+    await application.save();
+
+    if (application.user) {
+      try {
+        await sendNotification(application.user, {
+          title: 'Mkopo umetolewa',
+          message: `Mkopo wa "${application.loanName}" umetolewa. Salio la kulipa ni ${application.remaining}.`,
+          type: 'loan',
+          metadata: { applicationId: application._id },
+        });
+      } catch (e) { /* best effort */ }
+    }
+
+    res.json({ message: 'Mkopo umetolewa', application });
+  } catch (error) {
+    console.error('Disburse loan error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/loans/applications/:id/repay — finance records a repayment
+// received from the farmer and updates the remaining balance.
+router.post('/applications/:id/repay', auth, requirePermission('loans.repayment'), auditRoute({
+  action: 'record_loan_repayment',
+  category: 'loan',
+  targetType: 'LoanApplication',
+  details: (req) => ({ amount: String(req.body?.amount || '').slice(0, 40) }),
+}), async (req, res) => {
+  try {
+    const application = mongoose.isValidObjectId(req.params.id)
+      ? await LoanApplication.findById(req.params.id)
+      : null;
+    if (!application) return res.status(404).json({ message: 'Ombi hili halipatikani' });
+
+    const result = applyRepayment(application, {
+      amount: req.body.amount,
+      method: req.body.method,
+      note: req.body.note,
+    });
+    if (result.error) return res.status(400).json({ message: result.error });
+
+    await application.save();
+
+    if (application.user) {
+      try {
+        await sendNotification(application.user, {
+          title: 'Malipo ya mkopo yamepokelewa',
+          message: application.repaymentStatus === 'paid'
+            ? `Mkopo wa "${application.loanName}" umelipwa kikamilifu.`
+            : `Malipo yamepokelewa. Salio la mkopo wa "${application.loanName}" ni ${application.remaining}.`,
+          type: 'loan',
+          metadata: { applicationId: application._id },
+        });
+      } catch (e) { /* best effort */ }
+      try {
+        const { refreshCreditData } = require('../services/creditScore.service');
+        await refreshCreditData(application.user);
+      } catch (e) { /* optional */ }
+    }
+
+    res.json({ message: 'Malipo yamehifadhiwa', application });
+  } catch (error) {
+    console.error('Record loan repayment error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });

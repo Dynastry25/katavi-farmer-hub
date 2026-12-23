@@ -10,6 +10,10 @@ const loanApplicationSchema = new mongoose.Schema({
   repaymentStatus: { type: String, enum: ['none', 'partial', 'paid', 'overdue'], default: 'none' },
   remaining: { type: String, default: '' },
   nextPayment: { type: String, default: '' },
+  disbursedAt: { type: Date, default: null },
+  disbursedAmount: { type: String, default: '' },
+  disbursementMethod: { type: String, default: '' },
+  disbursementReference: { type: String, default: '' },
   repayments: [{
     amount: { type: String, default: '' },
     date: { type: String, default: '' },

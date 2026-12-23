@@ -26,6 +26,12 @@ const insuranceApplicationSchema = new mongoose.Schema({
   // Left unset until the policy is issued so the sparse unique index only
   // sees real policy numbers.
   policyNumber: { type: String, maxlength: 60 },
+  paymentStatus: { type: String, enum: ['unpaid', 'processing', 'paid', 'failed'], default: 'unpaid' },
+  paymentProvider: { type: String, default: '' },
+  paymentReference: { type: String, default: '', maxlength: 120 },
+  paymentTransactionId: { type: String, default: '', maxlength: 120 },
+  paymentInitiatedAt: { type: Date, default: null },
+  paidAt: { type: Date, default: null },
   notes: { type: String, default: '', maxlength: 1000 },
   rejectionReason: { type: String, default: '', maxlength: 300 },
   cancelReason: { type: String, default: '', maxlength: 300 },

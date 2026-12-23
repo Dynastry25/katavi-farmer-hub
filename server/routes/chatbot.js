@@ -190,7 +190,7 @@ router.post('/', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
 
     const stream = await client.chat.completions.create({
-      model: 'qwen/qwen3.8-27b',
+      model: process.env.GROQ_MODEL || 'qwen/qwen3.8-27b',
       messages,
       stream: true,
       max_tokens: 700,

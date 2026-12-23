@@ -48,6 +48,8 @@ const verificationRequestSchema = new mongoose.Schema({
   status: { type: String, enum: REQUEST_STATUSES, default: 'submitted' },
   documents: { type: [documentSchema], default: [] },
   details: { type: mongoose.Schema.Types.Mixed, default: {} },
+  // Result of the automatic NIDA/document checks (see kycVerify.service).
+  autoCheck: { type: mongoose.Schema.Types.Mixed, default: null },
   farm: { type: mongoose.Schema.Types.ObjectId, ref: 'Farm', default: null },
   submittedAt: { type: Date, default: Date.now },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

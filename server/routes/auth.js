@@ -45,6 +45,10 @@ const generateTwoFactorCode = () => {
 
 const hashTwoFactorCode = (code) => bcrypt.hash(code, 8);
 
+// OTP codes go out by email only for now. Set OTP_SMS_ENABLED=true to turn SMS
+// codes back on when the SMS gateway is ready.
+const otpSmsEnabled = () => ['true', '1', 'yes'].includes(String(process.env.OTP_SMS_ENABLED || '').toLowerCase());
+
 const sendTwoFactorCode = async (user) => {
   const code = generateTwoFactorCode();
   user.twoFactorCodeHash = await hashTwoFactorCode(code);
@@ -53,17 +57,19 @@ const sendTwoFactorCode = async (user) => {
 
   await sendNotification(user._id, {
     title: 'Namba ya Uhakiki (2FA)',
-    message: `Namba yako ya 2FA ni: ${code}. Inamalizika baada ya dakika 5.`,
+    message: 'Namba yako ya 2FA imetumwa kwenye barua pepe yako. Inamalizika baada ya dakika 5.',
     type: 'system',
-    sentVia: ['in_app', 'sms'],
+    sentVia: ['in_app'],
   });
-  const smsResult = await sendSms(user.phone, `Katavi E-Kilimo: Namba yako ya 2FA ni ${code}. Inamalizika baada ya dakika 5.`);
   const emailResult = await sendOtpEmail({
     to: user.email,
     code,
     purpose: '2fa',
     phone: user.phone,
   });
+  const smsResult = otpSmsEnabled()
+    ? await sendSms(user.phone, `Katavi E-Kilimo: Namba yako ya 2FA ni ${code}. Inamalizika baada ya dakika 5.`)
+    : { disabled: true, success: false };
   return { sms: smsResult, email: emailResult };
 };
 
@@ -234,11 +240,14 @@ router.post('/login', loginLimiter, async (req, res) => {
     // 2FA flow for staff accounts with 2FA enabled
     if (STAFF_ROLES.includes(user.role) && user.twoFactorEnabled) {
       const sent = await sendTwoFactorCode(user);
+      if (!sent.email?.success) {
+        return res.status(502).json({ message: 'Barua pepe ya uthibitisho haikutumwa. Jaribu tena.' });
+      }
       return res.status(200).json({
         requiresTwoFactor: true,
         email: user.email,
         twoFactorEnabled: true,
-        emailSent: Boolean(sent.email?.success),
+        emailSent: true,
       });
     }
 
@@ -323,9 +332,12 @@ router.post('/2fa/resend', otpLimiter, async (req, res) => {
     }
 
     const sent = await sendTwoFactorCode(user);
+    if (!sent.email?.success) {
+      return res.status(502).json({ message: 'Barua pepe ya uthibitisho haikutumwa. Jaribu tena.' });
+    }
     res.json({
-      message: 'Namba mpya ya 2FA imetumwa kwenye simu na barua pepe',
-      emailSent: Boolean(sent.email?.success),
+      message: 'Namba mpya ya 2FA imetumwa kwenye barua pepe yako',
+      emailSent: true,
     });
   } catch (error) {
     console.error('2FA resend error:', error);
@@ -351,7 +363,7 @@ router.post('/2fa/setup', auth, async (req, res) => {
       return res.json({ message: '2FA imezimwa', twoFactorEnabled: false });
     }
 
-    // Enable: generate a test code so the user can store it immediately.
+    // Enable: send the first code to the account email.
     user.twoFactorEnabled = true;
     await user.save();
     const code = generateTwoFactorCode();
@@ -359,13 +371,24 @@ router.post('/2fa/setup', auth, async (req, res) => {
     user.twoFactorCodeExpires = new Date(Date.now() + 5 * 60 * 1000);
     await user.save();
 
+    const emailResult = await sendOtpEmail({
+      to: user.email,
+      code,
+      purpose: '2fa',
+      phone: user.phone,
+    });
+
     await sendNotification(user._id, {
       title: '2FA imewezeshwa',
-      message: `2FA imewezeshwa. Namba yako ya kwanza ni: ${code}.`,
+      message: '2FA imewezeshwa. Namba yako ya kwanza imetumwa kwenye barua pepe yako.',
       type: 'system',
     });
 
-    res.json({ message: '2FA imewezeshwa', twoFactorEnabled: true, testCode: code });
+    res.json({
+      message: '2FA imewezeshwa. Namba yako ya kwanza imetumwa kwenye barua pepe yako.',
+      twoFactorEnabled: true,
+      emailSent: Boolean(emailResult.success),
+    });
   } catch (error) {
     console.error('2FA setup error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
@@ -517,24 +540,31 @@ router.post('/phone/send-otp', auth, otpLimiter, async (req, res) => {
     user.phoneOtpExpires = new Date(Date.now() + 5 * 60 * 1000);
     await user.save();
 
-    const smsResult = await sendSms(user.phone, `Katavi E-Kilimo: Namba ya uthibitisho wa simu ni ${code}. Inamalizika baada ya dakika 5.`);
     const emailResult = await sendOtpEmail({
       to: user.email,
       code,
       purpose: 'phone',
       phone: user.phone,
     });
+    if (!emailResult.success) {
+      return res.status(400).json({
+        message: 'Akaunti hii haina barua pepe sahihi. Ongeza barua pepe kwenye wasifu kwanza.',
+      });
+    }
+    const smsResult = otpSmsEnabled()
+      ? await sendSms(user.phone, `Katavi E-Kilimo: Namba ya uthibitisho wa simu ni ${code}. Inamalizika baada ya dakika 5.`)
+      : null;
     await sendNotification(user._id, {
       title: 'Uthibitisho wa Simu',
-      message: `Namba yako ya uthibitisho ni: ${code}.`,
+      message: 'Namba yako ya uthibitisho imetumwa kwenye barua pepe yako.',
       type: 'system',
-      sentVia: ['in_app', 'sms'],
+      sentVia: ['in_app'],
     });
 
     res.json({
-      message: 'Namba ya uthibitisho imetumwa kwenye simu yako',
-      mock: smsResult.mock || false,
-      emailSent: Boolean(emailResult.success),
+      message: 'Namba ya uthibitisho imetumwa kwenye barua pepe yako',
+      mock: Boolean(smsResult?.mock),
+      emailSent: true,
     });
   } catch (error) {
     console.error('Phone OTP send error:', error);
@@ -610,9 +640,12 @@ const issueRegistrationTicket = (phone) => jwt.sign(
 );
 
 const sendPhoneOtp = async ({ phone, purpose, role = '', email = '' }) => {
+  const emailAddress = isDeliverableEmail(email) ? String(email).trim().toLowerCase() : '';
+  if (!emailAddress) {
+    return { error: 'Barua pepe sahihi inahitajika kupokea namba ya uthibitisho.' };
+  }
   const code = generatePhoneOtp();
   const now = new Date();
-  const emailAddress = isDeliverableEmail(email) ? String(email).trim().toLowerCase() : '';
   await PhoneOtp.findOneAndUpdate(
     { phone },
     {
@@ -628,11 +661,16 @@ const sendPhoneOtp = async ({ phone, purpose, role = '', email = '' }) => {
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
-  const sms = await sendSms(
-    phone,
-    `Katavi E-Kilimo: Namba yako ya uthibitisho ni ${code}. Inaisha baada ya dakika 5. Usimpe mtu.`,
-  );
   const emailResult = await sendOtpEmail({ to: emailAddress, code, purpose, phone });
+  if (!emailResult.success) {
+    return { error: 'Barua pepe ya uthibitisho haikutumwa. Jaribu tena.' };
+  }
+  const sms = otpSmsEnabled()
+    ? await sendSms(
+      phone,
+      `Katavi E-Kilimo: Namba yako ya uthibitisho ni ${code}. Inaisha baada ya dakika 5. Usimpe mtu.`,
+    )
+    : null;
   return { sms, email: emailResult };
 };
 
@@ -675,8 +713,8 @@ router.post('/phone/register/request', otpLimiter, async (req, res) => {
     if (!PUBLIC_ROLES.includes(role)) {
       return res.status(400).json({ message: 'Aina hii ya akaunti haijaruhusiwa.' });
     }
-    if (email && !isDeliverableEmail(email)) {
-      return res.status(400).json({ message: 'Barua pepe si sahihi.' });
+    if (!isDeliverableEmail(email)) {
+      return res.status(400).json({ message: 'Weka barua pepe sahihi. Namba ya uthibitisho inatumwa kwa barua pepe.' });
     }
     const existing = await findUserByPhone(phone);
     if (existing) {
@@ -693,11 +731,12 @@ router.post('/phone/register/request', otpLimiter, async (req, res) => {
       });
     }
     const sent = await sendPhoneOtp({ phone, purpose: 'register', role, email });
+    if (sent.error) return res.status(400).json({ message: sent.error });
     res.json({
-      message: 'Namba ya uthibitisho imetumwa kwenye simu yako.',
+      message: 'Namba ya uthibitisho imetumwa kwenye barua pepe yako.',
       phone,
       mock: Boolean(sent.sms?.mock),
-      emailSent: Boolean(sent.email?.success),
+      emailSent: true,
     });
   } catch (error) {
     console.error('Phone registration request error:', error);
@@ -773,10 +812,9 @@ router.post('/phone/register/complete', async (req, res) => {
       return res.status(400).json({ message: 'Chagua mkoa na wilaya.' });
     }
 
-    const phoneDigits = phone.replace(/\D/g, '');
-    const email = emailInput || record.email || `${phoneDigits}@phone.katavi.tz`;
+    const email = emailInput || record.email || '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ message: 'Barua pepe si sahihi.' });
+      return res.status(400).json({ message: 'Weka barua pepe sahihi.' });
     }
     if (await User.findOne({ email })) {
       return res.status(400).json({ message: 'Barua pepe hii tayari imesajiliwa.' });
@@ -830,12 +868,19 @@ router.post('/phone/login/request', otpLimiter, async (req, res) => {
         retryAfter: wait,
       });
     }
+    if (!isDeliverableEmail(user.email)) {
+      return res.status(400).json({
+        message: 'Akaunti hii haina barua pepe. Ingia kwa barua pepe na nenosiri lako.',
+        code: 'EMAIL_REQUIRED',
+      });
+    }
     const sent = await sendPhoneOtp({ phone: key, purpose: 'login', email: user.email });
+    if (sent.error) return res.status(400).json({ message: sent.error });
     res.json({
-      message: 'Namba ya uthibitisho imetumwa kwenye simu yako.',
+      message: 'Namba ya uthibitisho imetumwa kwenye barua pepe yako.',
       phone: key,
       mock: Boolean(sent.sms?.mock),
-      emailSent: Boolean(sent.email?.success),
+      emailSent: true,
     });
   } catch (error) {
     console.error('Phone login request error:', error);
@@ -903,12 +948,19 @@ router.post('/phone/password/request', otpLimiter, async (req, res) => {
         retryAfter: wait,
       });
     }
+    if (!isDeliverableEmail(user.email)) {
+      return res.status(400).json({
+        message: 'Akaunti hii haina barua pepe. Wasiliana na msaada kubadilisha nenosiri.',
+        code: 'EMAIL_REQUIRED',
+      });
+    }
     const sent = await sendPhoneOtp({ phone: key, purpose: 'reset', email: user.email });
+    if (sent.error) return res.status(400).json({ message: sent.error });
     res.json({
-      message: 'Namba ya kuthibitisha kubadilisha nenosiri imetumwa kwenye simu yako.',
+      message: 'Namba ya kuthibitisha kubadilisha nenosiri imetumwa kwenye barua pepe yako.',
       phone: key,
       mock: Boolean(sent.sms?.mock),
-      emailSent: Boolean(sent.email?.success),
+      emailSent: true,
     });
   } catch (error) {
     console.error('Password reset request error:', error);

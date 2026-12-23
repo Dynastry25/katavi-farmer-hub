@@ -1,8 +1,10 @@
 const express = require('express');
 const router = express.Router();
+const { routeBetween } = require('../services/maps.service');
 
-// Geoapify static maps + routing proxy. The API key stays on the server
-// (`GEOAPIFY_API_KEY` in .env) and the app only receives rendered PNGs.
+// Google Maps / Geoapify proxy. Keys stay on the server (`GOOGLE_MAPS_API_KEY`,
+// `GEOAPIFY_API_KEY` in .env). `/route` returns the polyline used by the Flutter
+// GoogleMap widgets; `/route-image` and `/nearby-image` stay as fallback PNGs.
 
 const IMAGE_CACHE_TTL_MS = 10 * 60 * 1000;
 const imageCache = new Map();
@@ -147,6 +149,52 @@ function sendPng(res, buffer) {
 
 const notConfigured = (res) =>
   res.status(503).json({ configured: false, message: 'Ramani za Geoapify hazijasanidiwa' });
+
+const googleKey = () => process.env.GOOGLE_MAPS_API_KEY || '';
+
+// GET /api/v1/maps/config — public map settings for the Flutter clients.
+// The browser key is only useful for the Google Maps JavaScript API and should
+// be restricted by HTTP referrer in the Google Cloud Console.
+router.get('/config', (req, res) => {
+  const key = googleKey();
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    googleMaps: { enabled: Boolean(key), apiKey: key },
+    routeProvider: key ? 'google' : (apiKey() ? 'geoapify' : 'straight'),
+  });
+});
+
+// GET /api/v1/maps/route?fromLat&fromLon&toLat&toLon
+// Driving route between two points: Google Routes API → Geoapify → straight.
+const routeCache = new Map();
+const ROUTE_CACHE_TTL_MS = 10 * 60 * 1000;
+router.get('/route', async (req, res) => {
+  const fromLat = numberParam(req.query.fromLat, NaN);
+  const fromLon = numberParam(req.query.fromLon, NaN);
+  const toLat = numberParam(req.query.toLat, NaN);
+  const toLon = numberParam(req.query.toLon, NaN);
+  if ([fromLat, fromLon, toLat, toLon].some((v) => !Number.isFinite(v))) {
+    return res.status(400).json({ message: 'Kuratibu si sahihi' });
+  }
+  const cacheKey = [fromLat, fromLon, toLat, toLon]
+    .map((v) => Number(v).toFixed(5))
+    .join('|');
+  const hit = routeCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < ROUTE_CACHE_TTL_MS) return res.json(hit.route);
+
+  try {
+    const route = await routeBetween(
+      { lat: fromLat, lng: fromLon },
+      { lat: toLat, lng: toLon },
+    );
+    if (routeCache.size >= 100) routeCache.delete(routeCache.keys().next().value);
+    routeCache.set(cacheKey, { at: Date.now(), route });
+    return res.json(route);
+  } catch (error) {
+    console.error('Route error:', error.message);
+    return res.status(502).json({ message: 'Imeshindwa kupata njia' });
+  }
+});
 
 // GET /api/v1/maps/route-image?fromLat&fromLon&toLat&toLon&progress&width&height
 router.get('/route-image', async (req, res) => {

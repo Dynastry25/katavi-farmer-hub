@@ -86,7 +86,7 @@ async function visionViaOpenRouter(imageUrl, cropHint) {
 
 async function visionViaGemini(imageUrl, cropHint) {
   const apiKey = process.env.GEMINI_API_KEY || process.env.VISION_API_KEY;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
   const baseUrl = process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta';
   const { mimeType, base64 } = await fetchImageBase64(imageUrl);
   const response = await fetch(`${baseUrl}/models/${model}:generateContent`, {

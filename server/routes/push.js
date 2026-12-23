@@ -2,6 +2,15 @@ const express = require('express');
 const router = express.Router();
 const { auth } = require('../middleware/auth');
 const PushSubscription = require('../models/PushSubscription');
+const { hasVapid } = require('../services/push.service');
+
+// GET /api/v1/push/public-key — VAPID key for the browser/web app push setup.
+router.get('/public-key', (req, res) => {
+  res.json({
+    enabled: hasVapid,
+    publicKey: process.env.VAPID_PUBLIC_KEY || '',
+  });
+});
 
 // POST /api/v1/push/subscribe
 router.post('/subscribe', auth, async (req, res) => {

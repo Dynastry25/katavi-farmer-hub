@@ -8,6 +8,7 @@ const { auth } = require('../middleware/auth');
 const { requireRole, STAFF_ROLES } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
 const { sendNotification } = require('../services/notification.service');
+const { initiatePayment, PAYMENT_RETRY_WINDOW_MS } = require('../services/payment.service');
 const cache = require('../services/cache.service');
 const {
   ACTIVE_STATUSES,
@@ -418,6 +419,157 @@ router.post('/applications/:id/status', requireRole(...REVIEW_ROLES), auditRoute
     res.json(application);
   } catch (error) {
     console.error('Update insurance application error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// Saves the policy number and activates a quoted application once its premium
+// is paid. Retries when the random policy number collides.
+const activatePaidPolicy = async (application, suppliedNumber = '') => {
+  if (!(application.quotedPremium > 0)) {
+    application.quotedPremium = application.estimatedPremium;
+  }
+  const product = await InsuranceProduct.findById(application.product).lean();
+  application.referralFee = referralFeeFor(product, application.quotedPremium);
+  application.activatedAt = new Date();
+  application.paidAt = new Date();
+  application.paymentStatus = 'paid';
+  application.status = 'active';
+  if (suppliedNumber) application.policyNumber = suppliedNumber;
+
+  if (!application.policyNumber) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      application.policyNumber = makePolicyNumber();
+      try {
+        await application.save();
+        return true;
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        application.policyNumber = undefined;
+      }
+    }
+    return false;
+  }
+  await application.save();
+  return true;
+};
+
+// POST /api/v1/insurance/applications/:id/pay — farmer pays the quoted premium
+// with mobile money. The amount comes from the quote, never from the client.
+router.post('/applications/:id/pay', auth, auditRoute({
+  action: 'pay_insurance_premium',
+  category: 'insurance',
+  targetType: 'InsuranceApplication',
+  details: (req) => ({ provider: String(req.body?.provider || '').slice(0, 40) }),
+}), async (req, res) => {
+  try {
+    const application = mongoose.isValidObjectId(req.params.id)
+      ? await InsuranceApplication.findById(req.params.id)
+      : null;
+    if (!application) return res.status(404).json({ message: 'Ombi halipatikani' });
+    if (req.user.role !== 'admin' && String(application.user) !== String(req.user._id)) {
+      return res.status(403).json({ message: 'Huna ruhusa kulipia ombi hili' });
+    }
+    if (application.paymentStatus === 'paid' || application.status === 'active') {
+      return res.status(400).json({ message: 'Bima hii tayari imelipwa' });
+    }
+    if (application.status !== 'quoted') {
+      return res.status(400).json({ message: 'Ombi hili haliko kwenye hali ya kulipiwa' });
+    }
+    if (application.paymentStatus === 'processing' && application.paymentInitiatedAt
+      && Date.now() - new Date(application.paymentInitiatedAt).getTime() < PAYMENT_RETRY_WINDOW_MS) {
+      return res.status(409).json({
+        message: 'Malipo yameanzishwa hivi punde; subiri uthibitisho kabla ya kujaribu tena',
+        transactionId: application.paymentTransactionId || '',
+      });
+    }
+
+    const premium = application.quotedPremium > 0 ? application.quotedPremium : application.estimatedPremium;
+    if (!(premium > 0)) {
+      return res.status(400).json({ message: 'Ada ya bima haijatolewa bado' });
+    }
+
+    const { provider, phone } = req.body;
+    if (!provider || !phone) {
+      return res.status(400).json({ message: 'Chagua mtoa huduma na namba ya simu' });
+    }
+
+    const reference = `INS-${application._id}`;
+    const result = await initiatePayment({
+      provider,
+      phone,
+      amount: premium,
+      reference,
+      customerName: req.user.name,
+    });
+    if (!result.success) {
+      return res.status(400).json({ message: result.error });
+    }
+
+    application.paymentStatus = 'processing';
+    application.paymentProvider = String(provider).trim().slice(0, 40);
+    application.paymentTransactionId = result.transactionId || '';
+    application.paymentReference = reference;
+    application.paymentInitiatedAt = new Date();
+    await application.save();
+
+    res.status(201).json({
+      ...result,
+      amount: premium,
+      applicationId: String(application._id),
+    });
+  } catch (error) {
+    console.error('Insurance premium pay error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/insurance/applications/:id/payment/confirm — finance confirms
+// the premium payment (callback or manual reconciliation), then the policy is
+// issued and the application becomes active.
+router.post('/applications/:id/payment/confirm', requireRole(...REVIEW_ROLES), auditRoute({
+  action: 'confirm_insurance_payment',
+  category: 'insurance',
+  targetType: 'InsuranceApplication',
+  details: (req) => ({ status: String(req.body?.status || 'paid').slice(0, 20) }),
+}), async (req, res) => {
+  try {
+    const application = mongoose.isValidObjectId(req.params.id)
+      ? await InsuranceApplication.findById(req.params.id)
+      : null;
+    if (!application) return res.status(404).json({ message: 'Ombi halipatikani' });
+
+    const status = String(req.body.status || 'paid');
+    if (!['paid', 'failed'].includes(status)) {
+      return res.status(400).json({ message: 'Hali ya malipo si sahihi' });
+    }
+    if (status === 'failed') {
+      application.paymentStatus = 'failed';
+      await application.save();
+      return res.json({ message: 'Malipo yamewekwa kama yaliyoshindikana', application });
+    }
+    if (application.paymentStatus === 'paid' && application.status === 'active') {
+      return res.json({ message: 'Malipo yamethibitishwa tayari', application });
+    }
+    if (application.status !== 'quoted') {
+      return res.status(400).json({ message: 'Ombi hili haliko kwenye hali ya kulipiwa' });
+    }
+
+    const saved = await activatePaidPolicy(application, String(req.body.policyNumber || '').trim().slice(0, 60));
+    if (!saved) {
+      return res.status(500).json({ message: 'Imeshindikana kutoa namba ya bima' });
+    }
+
+    await notify(application.user, {
+      title: 'Malipo ya Bima Yamepokelewa',
+      message: `Malipo ya "${application.productTitle}" yamepokelewa. Namba ya bima: ${application.policyNumber}.`,
+      link: '/insurance',
+      metadata: { applicationId: application._id, status: 'active' },
+    });
+
+    res.json({ message: 'Malipo ya bima yamethibitishwa', application });
+  } catch (error) {
+    console.error('Confirm insurance payment error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });

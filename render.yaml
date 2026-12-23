@@ -22,6 +22,46 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: GEMINI_API_URL
+        sync: false
+      - key: VISION_API_URL
+        sync: false
+      - key: VISION_API_KEY
+        sync: false
+      - key: VISION_MODEL
+        sync: false
+      - key: GEOAPIFY_API_KEY
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: AFRICASTALKING_API_KEY
+        sync: false
+      - key: AFRICASTALKING_USERNAME
+        sync: false
+      - key: AFRICASTALKING_SHORTCODE
+        sync: false
+      - key: AFRICASTALKING_ENV
+        sync: false
+      - key: PAYMENT_API_URL
+        sync: false
+      - key: PAYMENT_API_KEY
+        sync: false
+      - key: PAYMENT_REFUND_URL
+        sync: false
+      - key: KYC_VERIFY_URL
+        sync: false
+      - key: KYC_VERIFY_API_KEY
+        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
@@ -36,6 +76,8 @@ services:
         sync: false
       - key: SMTP_REPLY_TO
         sync: false
+      - key: OTP_SMS_ENABLED
+        value: "false"
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM

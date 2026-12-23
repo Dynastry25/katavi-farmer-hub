@@ -7,6 +7,7 @@ const { auth } = require('../middleware/auth');
 const { requirePermission, STAFF_ROLES } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
 const { sendNotification } = require('../services/notification.service');
+const { runAutoKyc } = require('../services/kycVerify.service');
 const {
   DOCUMENT_LABELS,
   REQUESTED_ROLES,
@@ -42,6 +43,47 @@ const pushHistory = (request, status, user, note = '') => {
     byName: user?.name || 'Mfumo',
     note,
   });
+};
+
+// Runs the automatic NIDA/document checks right after a request is submitted.
+// A verified request is approved immediately; a manual-provider result moves
+// it to the staff review queue; a failed local check stays submitted with the
+// reason saved on autoCheck.
+const applyAutoKyc = async (request, user) => {
+  try {
+    const result = await runAutoKyc({ request, user, VerificationRequest });
+    request.autoCheck = result;
+
+    if (result.status === 'verified') {
+      request.status = 'approved';
+      request.reviewedBy = null;
+      request.reviewerName = 'Mfumo (KYC auto)';
+      request.reviewedAt = new Date();
+      request.rejectionReason = '';
+      pushHistory(request, 'approved', null, result.message || 'Imethibitishwa kiotomatiki');
+      await request.save();
+      await User.updateOne(
+        { _id: request.user },
+        { $set: { isVerified: true }, $addToSet: { verifiedRoles: request.requestedRole } },
+      );
+      await notify(request.user, {
+        title: 'Uthibitisho umekamilika',
+        message: `Uthibitisho wa ${ROLE_LABELS[request.requestedRole] || request.requestedRole} umekamilika kiotomatiki.`,
+        link: '/verify',
+        metadata: { verificationId: request._id, status: 'approved' },
+      });
+      return request;
+    }
+
+    if (result.status === 'manual' && request.status === 'submitted') {
+      request.status = 'under_review';
+      pushHistory(request, 'under_review', null, result.message || 'Inahitaji ukaguzi wa mkono');
+    }
+    await request.save();
+  } catch (error) {
+    console.error('Auto KYC check error:', error.message);
+  }
+  return request;
 };
 
 // GET /api/v1/kyc/requirements — what each role must submit (for the UI).
@@ -157,12 +199,18 @@ router.post('/requests', auth, auditRoute({
       });
     }
 
-    await notify(req.user._id, {
-      title: 'Ombi la Uthibitisho Limepokelewa',
-      message: `Ombi lako la ${ROLE_LABELS[requestedRole]} limewasilishwa na linasubiri ukaguzi.`,
-      link: '/verify',
-      metadata: { verificationId: request._id, requestedRole },
-    });
+    await applyAutoKyc(request, req.user);
+
+    if (request.status !== 'approved') {
+      await notify(req.user._id, {
+        title: 'Ombi la Uthibitisho Limepokelewa',
+        message: request.autoCheck?.status === 'failed'
+          ? `Ombi lako la ${ROLE_LABELS[requestedRole]} limewasilishwa, lakini ukaguzi wa awali umegundua tatizo: ${request.autoCheck?.message || ''}`
+          : `Ombi lako la ${ROLE_LABELS[requestedRole]} limewasilishwa na linasubiri ukaguzi.`,
+        link: '/verify',
+        metadata: { verificationId: request._id, requestedRole },
+      });
+    }
 
     res.status(201).json(request);
   } catch (error) {
@@ -258,8 +306,13 @@ router.put('/requests/:id', auth, async (req, res) => {
     request.status = 'submitted';
     request.submittedAt = new Date();
     request.rejectionReason = '';
+    request.reviewedBy = null;
+    request.reviewerName = '';
+    request.reviewedAt = null;
     pushHistory(request, 'submitted', req.user, 'Ombi limewasilishwa upya');
     await request.save();
+
+    await applyAutoKyc(request, req.user);
 
     res.json(request);
   } catch (error) {
