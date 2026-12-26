@@ -25,6 +25,9 @@ const plantingSchema = new mongoose.Schema({
     enum: ['', 'storage', 'market', 'home', 'other'],
     default: '',
   },
+  // Where the harvest was stored and who bought it.
+  storageLocation: { type: String, default: '', trim: true, maxlength: 120 },
+  marketName: { type: String, default: '', trim: true, maxlength: 120 },
   notes: { type: String, default: '', maxlength: 1000 },
 }, { timestamps: true });
 

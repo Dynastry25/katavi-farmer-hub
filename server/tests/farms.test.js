@@ -1,12 +1,18 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+const mongoose = require('mongoose');
 const {
   seasonOf,
   summarizeSeason,
   activityTotals,
   upcomingHarvests,
   buildSeasonHistory,
+  performanceYears,
+  activityFields,
+  harvestFields,
 } = require('../services/farm.service');
+const FarmActivity = require('../models/FarmActivity');
+const Planting = require('../models/Planting');
 
 test('seasonOf maps dates to Katavi cropping seasons', () => {
   assert.strictEqual(seasonOf('2025-11-10'), '2025-A');
@@ -83,4 +89,114 @@ test('buildSeasonHistory rolls plantings and activities into seasons', () => {
   assert.strictEqual(history[1].season, '2025-A');
   assert.strictEqual(history[1].totalCost, 40000);
   assert.strictEqual(history[1].yieldGapKg, -100);
+});
+
+test('performanceYears rolls harvests and costs into calendar years', () => {
+  const years = performanceYears({
+    harvests: [
+      { cropName: 'Mahindi', quantityKg: 1200, revenue: 720000, harvestDate: '2024-04-12T00:00:00Z', season: '2024-B' },
+      { cropName: 'Mpunga', quantityKg: 800, revenue: 640000, harvestDate: '2024-06-10T00:00:00Z', season: '2024-B' },
+      { cropName: 'Mahindi', quantityKg: 900, revenue: 540000, harvestDate: null, season: '2023-A' },
+    ],
+    activities: [
+      { type: 'fertilizer', cost: 300000, date: '2024-02-01T00:00:00Z' },
+      { type: 'weeding', cost: 100000, date: '2024-03-01T00:00:00Z' },
+      { type: 'transport', cost: 50000, date: '2023-11-20T00:00:00Z' },
+    ],
+  });
+
+  assert.deepStrictEqual(years.map((row) => row.year), [2023, 2024]);
+  assert.strictEqual(years[1].revenue, 1360000);
+  assert.strictEqual(years[1].cost, 400000);
+  assert.strictEqual(years[1].profit, 960000);
+  assert.strictEqual(years[1].productionKg, 2000);
+  assert.deepStrictEqual(years[1].crops, [
+    { cropName: 'Mahindi', quantityKg: 1200 },
+    { cropName: 'Mpunga', quantityKg: 800 },
+  ]);
+  assert.strictEqual(years[0].profit, 490000);
+});
+
+test('activityFields saves workers, labour and input costs and sums the total', () => {
+  assert.deepStrictEqual(
+    activityFields({ workers: 3, laborCost: 30000, inputCost: 114000 }),
+    { workers: 3, laborCost: 30000, inputCost: 114000, cost: 144000 },
+  );
+  // An explicit total cost wins over the sum.
+  assert.strictEqual(
+    activityFields({ laborCost: 10000, inputCost: 20000, cost: 50000 }).cost,
+    50000,
+  );
+  // Missing or invalid values fall back to zero.
+  assert.deepStrictEqual(
+    activityFields({ workers: -2, laborCost: 'bad', inputCost: null }),
+    { workers: 0, laborCost: 0, inputCost: 0, cost: 0 },
+  );
+});
+
+test('harvestFields trims and limits the storage and market names', () => {
+  assert.deepStrictEqual(
+    harvestFields({
+      storageLocation: '  Ghala la Majimoto  ',
+      marketName: '  Ushirika wa Mpunga Usevya ',
+    }),
+    {
+      storageLocation: 'Ghala la Majimoto',
+      marketName: 'Ushirika wa Mpunga Usevya',
+    },
+  );
+  assert.deepStrictEqual(harvestFields({}), { storageLocation: '', marketName: '' });
+  assert.strictEqual(harvestFields({ marketName: 'x'.repeat(200) }).marketName.length, 120);
+});
+
+test('FarmActivity schema stores workers and split costs', () => {
+  const id = new mongoose.Types.ObjectId();
+  const row = new FarmActivity({
+    user: id,
+    farm: id,
+    type: 'planting',
+    workers: 3,
+    laborCost: 30000,
+    inputCost: 114000,
+    cost: 144000,
+  });
+  assert.strictEqual(row.workers, 3);
+  assert.strictEqual(row.laborCost, 30000);
+  assert.strictEqual(row.inputCost, 114000);
+  assert.strictEqual(row.cost, 144000);
+  assert.strictEqual(row.validateSync(), undefined);
+
+  const defaults = new FarmActivity({ user: id, farm: id, type: 'weeding' });
+  assert.strictEqual(defaults.workers, 0);
+  assert.strictEqual(defaults.laborCost, 0);
+  assert.strictEqual(defaults.inputCost, 0);
+
+  const bad = new FarmActivity({ user: id, farm: id, laborCost: -1 });
+  assert.ok(bad.validateSync().errors.laborCost);
+});
+
+test('Planting schema stores the harvest storage and market names', () => {
+  const id = new mongoose.Types.ObjectId();
+  const row = new Planting({
+    user: id,
+    farm: id,
+    cropName: 'Mpunga Supa',
+    storageLocation: '  Ghala la Majimoto  ',
+    marketName: 'Ushirika wa Mpunga Usevya',
+  });
+  assert.strictEqual(row.storageLocation, 'Ghala la Majimoto');
+  assert.strictEqual(row.marketName, 'Ushirika wa Mpunga Usevya');
+  assert.strictEqual(row.validateSync(), undefined);
+
+  const defaults = new Planting({ user: id, farm: id, cropName: 'Mahindi' });
+  assert.strictEqual(defaults.storageLocation, '');
+  assert.strictEqual(defaults.marketName, '');
+
+  const tooLong = new Planting({
+    user: id,
+    farm: id,
+    cropName: 'Mahindi',
+    marketName: 'x'.repeat(121),
+  });
+  assert.ok(tooLong.validateSync().errors.marketName);
 });

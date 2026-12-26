@@ -18,6 +18,9 @@ const {
   activityTotals,
   upcomingHarvests,
   buildSeasonHistory,
+  performanceYears,
+  activityFields,
+  harvestFields,
 } = require('../services/farm.service');
 
 const FARM_ROLES = ['farmer', 'seller', 'admin'];
@@ -133,14 +136,16 @@ router.get('/summary', auth, requireRole(...FARM_ROLES), async (req, res) => {
 // GET /api/v1/farms/performance — production, cost, revenue and yield per plot.
 router.get('/performance', auth, requireRole(...FARM_ROLES), async (req, res) => {
   try {
-    const filter = ownerFilter(req);
+    const owner = ownerFilter(req);
+    const filter = { ...owner };
+    if (mongoose.isValidObjectId(req.query.farmId)) filter.farm = req.query.farmId;
     const [plantings, activities, farms, plots] = await Promise.all([
       Planting.find(filter)
         .select('farm plot cropName season acres status harvestDate actualYieldKg pricePerKg qualityGrade destination')
         .limit(2000)
         .lean(),
-      FarmActivity.find(filter).select('type cost').limit(5000).lean(),
-      Farm.find(filter).select('name').lean(),
+      FarmActivity.find(filter).select('type cost date').limit(5000).lean(),
+      Farm.find(owner).select('name').lean(),
       FarmPlot.find(filter).select('name sizeAcres farm').lean(),
     ]);
 
@@ -155,6 +160,7 @@ router.get('/performance', auth, requireRole(...FARM_ROLES), async (req, res) =>
         const pricePerKg = Number(row.pricePerKg) || 0;
         return {
           plantingId: row._id,
+          farmId: row.farm ? String(row.farm) : '',
           plotId: row.plot ? String(row.plot) : '',
           cropName: row.cropName,
           season: row.season || '',
@@ -204,6 +210,7 @@ router.get('/performance', auth, requireRole(...FARM_ROLES), async (req, res) =>
       costByType: byType,
       yieldByPlot,
       harvests,
+      years: performanceYears({ harvests, activities }),
     });
   } catch (error) {
     console.error('Farm performance error:', error);
@@ -454,6 +461,7 @@ router.get('/plantings', auth, requireRole(...FARM_ROLES), async (req, res) => {
     const plantings = await Planting.find(filter)
       .sort({ plantingDate: -1, createdAt: -1 })
       .limit(limit)
+      .populate('plot', 'name')
       .lean();
     res.json(buildListEnvelope(plantings, req.query));
   } catch (error) {
@@ -504,6 +512,7 @@ router.post('/plantings', auth, requireRole(...FARM_ROLES), auditRoute({
       destination: HARVEST_DESTINATIONS.includes(String(req.body.destination ?? ''))
         ? String(req.body.destination ?? '')
         : '',
+      ...harvestFields(req.body),
       notes: String(req.body.notes || '').slice(0, 1000),
     });
 
@@ -553,6 +562,9 @@ router.put('/plantings/:id', auth, requireRole(...FARM_ROLES), auditRoute({
     if (body.destination !== undefined && HARVEST_DESTINATIONS.includes(String(body.destination))) {
       planting.destination = String(body.destination);
     }
+    const harvest = harvestFields(body);
+    if (body.storageLocation !== undefined) planting.storageLocation = harvest.storageLocation;
+    if (body.marketName !== undefined) planting.marketName = harvest.marketName;
     if (body.notes !== undefined) planting.notes = String(body.notes).slice(0, 1000);
     if (planting.status === 'harvested' && !planting.harvestDate) {
       planting.harvestDate = new Date();
@@ -608,6 +620,7 @@ router.get('/activities', auth, requireRole(...FARM_ROLES), async (req, res) => 
     const activities = await FarmActivity.find(filter)
       .sort({ date: -1, createdAt: -1 })
       .limit(limit)
+      .populate('plot', 'name')
       .lean();
 
     res.json({
@@ -658,7 +671,7 @@ router.post('/activities', auth, requireRole(...FARM_ROLES), auditRoute({
       inputName: String(req.body.inputName || '').slice(0, 120),
       quantity: numberOr(req.body.quantity),
       unit: String(req.body.unit || '').slice(0, 20),
-      cost: numberOr(req.body.cost),
+      ...activityFields(req.body),
     });
 
     res.status(201).json(activity);

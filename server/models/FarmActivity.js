@@ -26,6 +26,10 @@ const farmActivitySchema = new mongoose.Schema({
   quantity: { type: Number, default: 0, min: 0 },
   unit: { type: String, default: '', maxlength: 20 },
   cost: { type: Number, default: 0, min: 0 },
+  // Labour details shown on the "Shughuli za Shamba" screen.
+  workers: { type: Number, default: 0, min: 0 },
+  laborCost: { type: Number, default: 0, min: 0 },
+  inputCost: { type: Number, default: 0, min: 0 },
 }, { timestamps: true });
 
 farmActivitySchema.index({ user: 1, date: -1 });
