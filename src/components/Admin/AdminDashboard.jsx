@@ -628,6 +628,27 @@ const [trendCrop, setTrendCrop] = useState('');
     activeTab,
     onTab: setActiveTab,
   });
+  if (user.role === 'admin') {
+    navSections.push({
+      label: 'Usimamizi',
+      links: [
+        {
+          id: 'staff-management',
+          label: 'Wafanyakazi & Ruhusa',
+          icon: 'fas fa-user-tie',
+          active: false,
+          onClick: () => navigate('/admin-staff'),
+        },
+        {
+          id: 'system-health',
+          label: 'Afya ya Mfumo',
+          icon: 'fas fa-heartbeat',
+          active: false,
+          onClick: () => navigate('/admin-staff'),
+        },
+      ],
+    });
+  }
 
   // ================== RENDERERS ==================
 

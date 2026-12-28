@@ -1,30 +1,41 @@
+const mongoose = require('mongoose');
 const { auth } = require('./auth');
+const {
+  STAFF_ROLES,
+  DEFAULT_ROLE_PERMISSIONS,
+  effectivePermissions,
+} = require('../services/rbac.service');
 
-// Sub-admin roles (RBAC) as defined in the spec:
-// support, content_moderator, finance_officer. 'admin' (super) always wins.
-const STAFF_ROLES = ['admin', 'support', 'content_moderator', 'finance_officer'];
+// Sub-admin roles (RBAC): support, content_moderator, finance_officer.
+// 'admin' (super) always wins and always has every permission.
+const ROLE_PERMISSIONS = DEFAULT_ROLE_PERMISSIONS;
 
-const ROLE_PERMISSIONS = {
-  'users.view': ['admin', 'support'],
-  'stats.view': ['admin', 'support', 'content_moderator', 'finance_officer'],
-  'users.verify': ['admin', 'support'],
-  'users.suspend': ['admin', 'support'],
-  'users.create': ['admin'],
-  'users.edit': ['admin', 'support'],
-  'users.delete': ['admin'],
-  'content.moderate': ['admin', 'content_moderator'],
-  'content.manage': ['admin', 'content_moderator'],
-  'market.prices': ['admin', 'content_moderator', 'finance_officer'],
-  'loans.moderate': ['admin', 'finance_officer'],
-  'loans.repayment': ['admin', 'finance_officer'],
-  'disputes.resolve': ['admin', 'support'],
-  'verifications.review': ['admin', 'support'],
-  'reports.view': ['admin', 'finance_officer'],
-  'weather.manage': ['admin'],
-  'logistics.view': ['admin', 'logistics'],
-  'logistics.manage': ['admin', 'logistics'],
-  'admin.only': ['admin'],
-};
+// Cache the effective permission map so every request does not hit the database.
+let cache = { at: 0, permissions: null };
+const CACHE_MS = 15000;
+
+function clearPermissionCache() {
+  cache = { at: 0, permissions: null };
+}
+
+async function loadPermissions() {
+  if (mongoose.connection.readyState !== 1) return effectivePermissions(null);
+  const PlatformSetting = require('../models/PlatformSetting');
+  const setting = await PlatformSetting.findOne({ key: 'platform' }).select('rolePermissions').lean();
+  return effectivePermissions(setting && setting.rolePermissions);
+}
+
+async function getPermissions() {
+  const now = Date.now();
+  if (cache.permissions && now - cache.at < CACHE_MS) return cache.permissions;
+  try {
+    cache.permissions = await loadPermissions();
+    cache.at = now;
+    return cache.permissions;
+  } catch (error) {
+    return effectivePermissions(null);
+  }
+}
 
 const requireRole = (...roles) => {
   return async (req, res, next) => {
@@ -42,8 +53,11 @@ const requireRole = (...roles) => {
 };
 
 const requirePermission = (permission) => {
-  const allowed = ROLE_PERMISSIONS[permission] || [];
-  return requireRole(...allowed);
+  return async (req, res, next) => {
+    const permissions = await getPermissions();
+    const allowed = permissions[permission] || DEFAULT_ROLE_PERMISSIONS[permission] || [];
+    return requireRole(...allowed)(req, res, next);
+  };
 };
 
 const requireOwnershipOrAdmin = (getResourceOwnerId) => {
@@ -71,4 +85,12 @@ const requireOwnershipOrAdmin = (getResourceOwnerId) => {
   };
 };
 
-module.exports = { requireRole, requirePermission, requireOwnershipOrAdmin, ROLE_PERMISSIONS, STAFF_ROLES };
+module.exports = {
+  requireRole,
+  requirePermission,
+  requireOwnershipOrAdmin,
+  ROLE_PERMISSIONS,
+  STAFF_ROLES,
+  clearPermissionCache,
+  getPermissions,
+};

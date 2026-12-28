@@ -94,6 +94,22 @@ router.put('/disputes/:id/resolve', requirePermission('disputes.resolve'), audit
 
 router.get('/audit-logs', requirePermission('admin.only'), ctrl.getAuditLogs);
 
+// ---- Staff, role permissions and system health (web portal admin) ----
+router.get('/staff', requirePermission('admin.only'), ctrl.getStaff);
+router.post('/staff', requirePermission('admin.only'), auditRoute({
+  action: 'create_staff', category: 'user', targetType: 'User',
+  details: (req) => ({ role: String(req.body?.role || '').slice(0, 30) }),
+}), ctrl.createStaff);
+router.put('/staff/:id', requirePermission('admin.only'), auditRoute({
+  action: 'update_staff', category: 'user', targetType: 'User',
+  details: (req) => ({ fields: Object.keys(req.body || {}).slice(0, 10) }),
+}), ctrl.updateStaff);
+router.get('/permissions', requirePermission('admin.only'), ctrl.getPermissions);
+router.put('/permissions', requirePermission('admin.only'), auditRoute({
+  action: 'update_permissions', category: 'settings', targetType: 'PlatformSetting',
+}), ctrl.updatePermissions);
+router.get('/system-health', requirePermission('admin.only'), ctrl.getSystemHealth);
+
 router.get('/settings', requirePermission('admin.only'), ctrl.getSettings);
 router.put('/settings', requirePermission('admin.only'), auditRoute({
   action: 'update_settings',

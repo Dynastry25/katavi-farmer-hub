@@ -45,9 +45,8 @@ const generateTwoFactorCode = () => {
 
 const hashTwoFactorCode = (code) => bcrypt.hash(code, 8);
 
-// OTP codes go out by email only for now. Set OTP_SMS_ENABLED=true to turn SMS
-// codes back on when the SMS gateway is ready.
-const otpSmsEnabled = () => ['true', '1', 'yes'].includes(String(process.env.OTP_SMS_ENABLED || '').toLowerCase());
+// All OTP codes go out by email only. SMS codes are disabled on purpose.
+const otpSmsEnabled = () => false;
 
 const sendTwoFactorCode = async (user) => {
   const code = generateTwoFactorCode();
@@ -661,7 +660,7 @@ const sendPhoneOtp = async ({ phone, purpose, role = '', email = '' }) => {
     },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
-  const emailResult = await sendOtpEmail({ to: emailAddress, code, purpose, phone });
+  const emailResult = await sendOtpEmail({ to: emailAddress, code, purpose, phone: phone.startsWith('email:') ? '' : phone });
   if (!emailResult.success) {
     return { error: 'Barua pepe ya uthibitisho haikutumwa. Jaribu tena.' };
   }
@@ -919,6 +918,78 @@ router.post('/phone/login/verify', otpLimiter, async (req, res) => {
     res.json(publicUser(user, generateToken(user._id)));
   } catch (error) {
     console.error('Phone login verify error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/auth/email/login/request — send a login OTP to the user's email
+router.post('/email/login/request', otpLimiter, async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    if (!isDeliverableEmail(email)) {
+      return res.status(400).json({ message: 'Weka barua pepe sahihi.' });
+    }
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(404).json({
+        message: 'Hakuna akaunti yenye barua pepe hii. Jisajili kwanza.',
+        code: 'EMAIL_NOT_FOUND',
+      });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Akaunti yako imesimamishwa. Wasiliana na msimamizi.' });
+    }
+    const key = `email:${email}`;
+    const wait = await otpTooSoon(key);
+    if (wait) {
+      return res.status(429).json({
+        message: `Subiri sekunde ${wait} kabla ya kutuma tena.`,
+        retryAfter: wait,
+      });
+    }
+    const sent = await sendPhoneOtp({ phone: key, purpose: 'login', email });
+    if (sent.error) return res.status(400).json({ message: sent.error });
+    res.json({
+      message: 'Namba ya uthibitisho imetumwa kwenye barua pepe yako.',
+      email,
+      emailSent: true,
+    });
+  } catch (error) {
+    console.error('Email login request error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/auth/email/login/verify — verify the emailed OTP and sign in
+router.post('/email/login/verify', otpLimiter, async (req, res) => {
+  try {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const code = String(req.body.code || '').trim();
+    if (!isDeliverableEmail(email)) {
+      return res.status(400).json({ message: 'Weka barua pepe sahihi.' });
+    }
+    if (!code) return res.status(400).json({ message: 'Weka namba ya uthibitisho.' });
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(404).json({ message: 'Hakuna akaunti yenye barua pepe hii.' });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Akaunti yako imesimamishwa.' });
+    }
+
+    const key = `email:${email}`;
+    const result = await checkOtp({ phone: key, code, purpose: 'login' });
+    if (result.error) return res.status(400).json({ message: result.error });
+
+    await PhoneOtp.deleteOne({ phone: key });
+    if (!user.phoneVerified) {
+      user.phoneVerified = true;
+      await user.save();
+    }
+    res.json(publicUser(user, generateToken(user._id)));
+  } catch (error) {
+    console.error('Email login verify error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });

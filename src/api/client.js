@@ -311,6 +311,13 @@ export const adminExtendedAPI = {
   getAuditLogs: (params) => api.get('/admin/audit-logs', { params }),
   getSettings: () => api.get('/admin/settings'),
   updateSettings: (data) => api.put('/admin/settings', data),
+  // Staff management, role permissions and system health (web portal admin)
+  getStaff: () => api.get('/admin/staff'),
+  createStaff: (data) => api.post('/admin/staff', data),
+  updateStaff: (id, data) => api.put(`/admin/staff/${id}`, data),
+  getPermissions: () => api.get('/admin/permissions'),
+  updatePermissions: (data) => api.put('/admin/permissions', data),
+  getSystemHealth: () => api.get('/admin/system-health'),
 };
 
 // Platform settings (public)

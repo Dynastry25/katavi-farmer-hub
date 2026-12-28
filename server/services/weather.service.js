@@ -44,10 +44,36 @@ const getConfig = async () => {
   }
 };
 
+const DEFAULT_WEATHER_BASE_URL = 'https://api.open-meteo.com/v1/forecast';
+
+// Accept only a valid http(s) URL from settings. Anything else falls back to Open-Meteo.
+const normalizeBaseUrl = (value) => {
+  const raw = String(value || '').trim();
+  if (!raw) return DEFAULT_WEATHER_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return raw;
+  } catch (e) { /* invalid URL */ }
+  return DEFAULT_WEATHER_BASE_URL;
+};
+
 const buildForecastUrl = (lat, lon, days, config) => {
-  const baseUrl = (config && config.baseUrl) || 'https://api.open-meteo.com/v1/forecast';
+  const baseUrl = normalizeBaseUrl(config && config.baseUrl);
   const key = config && config.apiKey ? `&apikey=${encodeURIComponent(config.apiKey)}` : '';
   return `${baseUrl}?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code,uv_index,precipitation&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset,uv_index_max&timezone=Africa/Dar_es_Salaam&forecast_days=${days}${key}`;
+};
+
+// Weather requests must never hang the API. Abort after 10 seconds.
+const requestForecast = async (url, timeoutMs = 10000) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`Weather API error: ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 const fetchWeatherByCoords = async (lat, lon, days = 7) => {
@@ -59,10 +85,15 @@ const fetchWeatherByCoords = async (lat, lon, days = 7) => {
 
   const url = buildForecastUrl(lat, lon, days, config);
 
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Weather API error: ${response.status}`);
-
-  const data = await response.json();
+  let data;
+  try {
+    data = await requestForecast(url);
+  } catch (primaryError) {
+    console.error('Weather primary source failed:', primaryError.message);
+    const fallbackUrl = buildForecastUrl(lat, lon, days, { baseUrl: DEFAULT_WEATHER_BASE_URL });
+    if (fallbackUrl === url) throw primaryError;
+    data = await requestForecast(fallbackUrl);
+  }
 
   const result = {
     current: {
@@ -167,4 +198,4 @@ const getWeatherAlerts = (daily = []) => {
   return alerts;
 };
 
-module.exports = { fetchWeatherByCoords, getWeatherDescription, getFarmingAdvisory, getWeatherAlerts, WMO_CODES, WEATHER_DESCRIPTIONS };
+module.exports = { fetchWeatherByCoords, getWeatherDescription, getFarmingAdvisory, getWeatherAlerts, WMO_CODES, WEATHER_DESCRIPTIONS, buildForecastUrl, normalizeBaseUrl };

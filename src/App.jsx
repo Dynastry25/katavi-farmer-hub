@@ -32,6 +32,7 @@ const BuyerDashboard = lazy(() => import('./components/Admin/BuyerDashboard'));
 const SellerDashboard = lazy(() => import('./components/Admin/SellerDashboard'));
 const ExpertDashboard = lazy(() => import('./components/Admin/ExpertDashboard'));
 const AdminReports = lazy(() => import('./components/Admin/AdminReports'));
+const AdminStaff = lazy(() => import('./components/Admin/AdminStaff'));
 const Profile = lazy(() => import('./components/Admin/Profile'));
 const Reports = lazy(() => import('./components/Admin/Reports'));
 
@@ -76,6 +77,7 @@ function App() {
                   <Route path="/expert-dashboard" element={<ProtectedRoute roles={['expert']}><ExpertDashboard /></ProtectedRoute>} />
                   <Route path="/admin-dashboard" element={<ProtectedRoute roles={['admin', 'support', 'content_moderator', 'finance_officer']}><AdminDashboard /></ProtectedRoute>} />
                   <Route path="/admin-reports" element={<ProtectedRoute roles={['admin']}><AdminReports /></ProtectedRoute>} />
+                  <Route path="/admin-staff" element={<ProtectedRoute roles={['admin']}><AdminStaff /></ProtectedRoute>} />
                   <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
                   <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />
                   <Route path="/my-reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />

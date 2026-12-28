@@ -1200,3 +1200,196 @@ exports.publishAppRelease = async (req, res) => {
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 };
+
+// ---------------- Staff management (web portal admin) ----------------
+const STAFF_ROLE_KEYS = ['admin', 'support', 'content_moderator', 'finance_officer', 'logistics'];
+
+const staffRoleLabel = {
+  admin: 'Msimamizi mkuu', support: 'Mhudumu wa msaada',
+  content_moderator: 'Msimamizi wa maudhui', finance_officer: 'Afisa fedha',
+  logistics: 'Afisa usafirishaji',
+};
+
+const serializeStaff = (u) => ({
+  _id: u._id, name: u.name, email: u.email, phone: u.phone || '',
+  role: u.role, roleLabel: staffRoleLabel[u.role] || u.role,
+  isActive: u.isActive !== false, isVerified: Boolean(u.isVerified),
+  twoFactorEnabled: Boolean(u.twoFactorEnabled),
+  lastLogin: u.lastLogin || null, createdAt: u.createdAt,
+});
+
+exports.getStaff = async (req, res) => {
+  try {
+    const staff = await User.find({ role: { $in: STAFF_ROLE_KEYS } })
+      .select('-password').sort({ role: 1, createdAt: 1 }).lean();
+    const counts = {};
+    STAFF_ROLE_KEYS.forEach((role) => { counts[role] = 0; });
+    staff.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
+    res.json({ staff: staff.map(serializeStaff), counts, roles: STAFF_ROLE_KEYS.map((role) => ({ key: role, label: staffRoleLabel[role] })) });
+  } catch (error) {
+    console.error('Admin get staff error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+exports.createStaff = async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim().slice(0, 100);
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const phone = String(req.body.phone || '').trim();
+    const password = String(req.body.password || '');
+    const role = String(req.body.role || '');
+
+    if (!name || !email || !phone || !password) {
+      return res.status(400).json({ message: 'Jina, barua pepe, simu na nenosiri vinahitajika' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'Barua pepe si sahihi' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ message: 'Nenosiri liwe na herufi 6 au zaidi' });
+    }
+    if (!STAFF_ROLE_KEYS.includes(role)) {
+      return res.status(400).json({ message: 'Jukumu la mfanyakazi si sahihi' });
+    }
+    const existing = await User.findOne({ email });
+    if (existing) return res.status(400).json({ message: 'Barua pepe hii tayari imesajiliwa' });
+
+    const user = await User.create({ name, email, phone, password, role, isVerified: true });
+    await AuditLog.create({
+      user: req.user._id, userName: req.user.name, userRole: req.user.role,
+      action: 'create_staff', category: 'user', targetType: 'User', targetId: user._id,
+      details: { newStaff: user.name, role: user.role }, ipAddress: req.ip,
+    });
+    res.status(201).json({ message: 'Mfanyakazi ameongezwa', staff: serializeStaff(user) });
+  } catch (error) {
+    console.error('Admin create staff error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+exports.updateStaff = async (req, res) => {
+  try {
+    const staff = await User.findById(req.params.id);
+    if (!staff || !STAFF_ROLE_KEYS.includes(staff.role)) {
+      return res.status(404).json({ message: 'Mfanyakazi hapatikani' });
+    }
+    const isSelf = staff._id.toString() === req.user._id.toString();
+    const { name, phone, role, isActive, password } = req.body;
+
+    if (name !== undefined) {
+      const value = String(name).trim().slice(0, 100);
+      if (!value) return res.status(400).json({ message: 'Jina linahitajika' });
+      staff.name = value;
+    }
+    if (phone !== undefined) staff.phone = String(phone).trim();
+    if (role !== undefined && role !== staff.role) {
+      if (isSelf) return res.status(400).json({ message: 'Huwezi kubadilisha jukumu lako mwenyewe' });
+      if (!STAFF_ROLE_KEYS.includes(role)) return res.status(400).json({ message: 'Jukumu la mfanyakazi si sahihi' });
+      if (staff.role === 'admin' && req.user.role !== 'admin') {
+        return res.status(403).json({ message: 'Huwezi kubadilisha akaunti ya msimamizi mkuu' });
+      }
+      staff.role = role;
+    }
+    if (isActive !== undefined && Boolean(isActive) !== (staff.isActive !== false)) {
+      if (isSelf) return res.status(400).json({ message: 'Huwezi kusimamisha akaunti yako mwenyewe' });
+      staff.isActive = Boolean(isActive);
+    }
+    if (password !== undefined && password !== '') {
+      if (String(password).length < 6) return res.status(400).json({ message: 'Nenosiri liwe na herufi 6 au zaidi' });
+      staff.password = String(password);
+    }
+
+    await staff.save();
+    await AuditLog.create({
+      user: req.user._id, userName: req.user.name, userRole: req.user.role,
+      action: 'update_staff', category: 'user', targetType: 'User', targetId: staff._id,
+      details: { staff: staff.name, role: staff.role, isActive: staff.isActive !== false, passwordReset: Boolean(password) },
+      ipAddress: req.ip,
+    });
+    res.json({ message: 'Taarifa za mfanyakazi zimehifadhiwa', staff: serializeStaff(staff) });
+  } catch (error) {
+    console.error('Admin update staff error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+// ---------------- Role permissions ----------------
+exports.getPermissions = async (req, res) => {
+  try {
+    const rbac = require('../services/rbac.service');
+    const { getPermissions } = require('../middleware/roleCheck');
+    const setting = await PlatformSetting.findOne({ key: 'platform' }).select('rolePermissions').lean();
+    res.json({
+      permissions: await getPermissions(),
+      defaults: rbac.DEFAULT_ROLE_PERMISSIONS,
+      allPermissions: rbac.ALL_PERMISSIONS,
+      labels: rbac.PERMISSION_LABELS,
+      staffRoles: rbac.STAFF_ROLES,
+      custom: Boolean(setting && setting.rolePermissions),
+    });
+  } catch (error) {
+    console.error('Admin get permissions error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+exports.updatePermissions = async (req, res) => {
+  try {
+    const rbac = require('../services/rbac.service');
+    const { clearPermissionCache, getPermissions } = require('../middleware/roleCheck');
+    const reset = req.body.reset === true;
+    const clean = reset ? null : rbac.sanitizeOverrides(req.body.permissions);
+    if (!reset && Object.keys(clean).length === 0) {
+      return res.status(400).json({ message: 'Hakuna ruhusa za kuhifadhi' });
+    }
+
+    let setting = await PlatformSetting.findOne({ key: 'platform' });
+    if (!setting) setting = await PlatformSetting.create({ key: 'platform' });
+    setting.rolePermissions = clean;
+    setting.updatedBy = req.user._id;
+    await setting.save();
+    clearPermissionCache();
+
+    await AuditLog.create({
+      user: req.user._id, userName: req.user.name, userRole: req.user.role,
+      action: reset ? 'reset_role_permissions' : 'update_role_permissions', category: 'settings',
+      targetType: 'PlatformSetting', targetId: setting._id,
+      details: { reset, permissions: clean }, ipAddress: req.ip,
+    });
+    res.json({ message: reset ? 'Ruhusa zimerejeshwa kwenye chaguo la msingi' : 'Ruhusa zimehifadhiwa', permissions: await getPermissions(), custom: Boolean(clean) });
+  } catch (error) {
+    console.error('Admin update permissions error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+// ---------------- System health ----------------
+exports.getSystemHealth = async (req, res) => {
+  try {
+    const mongoose = require('mongoose');
+    const states = ['imekatika', 'imeunganishwa', 'inaunganisha', 'inaachana'];
+    const state = mongoose.connection.readyState;
+    const memory = process.memoryUsage();
+    res.json({
+      status: state === 1 ? 'healthy' : 'degraded',
+      database: {
+        state: states[state] || 'haijulikani',
+        connected: state === 1,
+        name: mongoose.connection.name || '',
+        host: mongoose.connection.host || '',
+      },
+      server: {
+        uptimeSeconds: Math.round(process.uptime()),
+        nodeVersion: process.version,
+        environment: process.env.NODE_ENV || 'development',
+        memoryRssMb: Math.round(memory.rss / 1048576),
+        memoryHeapMb: Math.round(memory.heapUsed / 1048576),
+      },
+      checkedAt: new Date(),
+    });
+  } catch (error) {
+    console.error('Admin system health error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};

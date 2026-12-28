@@ -12,6 +12,8 @@ const platformSettingSchema = new mongoose.Schema({
   appBuildNumber: { type: Number, default: 2, min: 0 },
   appApkUrl: { type: String, default: '' },
   appReleaseNotes: { type: String, default: '' },
+  // Admin-edited role permissions: { permission: [roles] }. Null = use defaults.
+  rolePermissions: { type: mongoose.Schema.Types.Mixed, default: null },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 
