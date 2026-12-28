@@ -112,7 +112,43 @@ const sendEmail = async ({ to, subject, html, text }) => {
     return { success: false, skipped: true, reason: 'invalid_recipient', to: recipient };
   }
 
+  const cfg = resendConfig();
   const smtp = smtpConfig();
+  const errors = [];
+
+  // HTTPS API first: some hosts (Render free) block outbound SMTP ports.
+  if (cfg.configured) {
+    try {
+      const response = await fetch(`${cfg.baseUrl}/emails`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: cfg.from,
+          to: [recipient],
+          subject,
+          html,
+          text,
+          ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const reason = data?.message || `HTTP ${response.status}`;
+        console.error('[EMAIL] Resend error:', reason);
+        errors.push(`resend: ${reason}`);
+      } else {
+        return { success: true, id: data.id || null, to: recipient, via: 'resend' };
+      }
+    } catch (error) {
+      console.error('[EMAIL] Resend fetch error:', error.message);
+      errors.push(`resend: ${error.message}`);
+    }
+  }
+
   if (smtp.configured) {
     try {
       const transporter = nodemailer.createTransport({
@@ -120,6 +156,9 @@ const sendEmail = async ({ to, subject, html, text }) => {
         port: smtp.port,
         secure: smtp.secure,
         auth: { user: smtp.user, pass: smtp.pass },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
       });
       const info = await transporter.sendMail({
         from: smtp.from,
@@ -132,44 +171,17 @@ const sendEmail = async ({ to, subject, html, text }) => {
       return { success: true, id: info.messageId || null, to: recipient, via: 'smtp' };
     } catch (error) {
       console.error('[EMAIL] SMTP error:', error.message);
-      return { success: false, to: recipient, error: error.message };
+      errors.push(`smtp: ${error.message}`);
     }
   }
 
-  const cfg = resendConfig();
-  if (!cfg.configured) {
+  if (!cfg.configured && !smtp.configured) {
     // No SMTP or RESEND_API_KEY — log the message instead of sending.
     console.log(`[EMAIL][MOCK] To ${recipient}: ${subject}`);
     return { mock: true, success: true, to: recipient };
   }
 
-  try {
-    const response = await fetch(`${cfg.baseUrl}/emails`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: cfg.from,
-        to: [recipient],
-        subject,
-        html,
-        text,
-        ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
-      }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const reason = data?.message || `HTTP ${response.status}`;
-      console.error('[EMAIL] Resend error:', reason);
-      return { success: false, to: recipient, error: reason };
-    }
-    return { success: true, id: data.id || null, to: recipient };
-  } catch (error) {
-    console.error('[EMAIL] Error:', error.message);
-    return { success: false, to: recipient, error: error.message };
-  }
+  return { success: false, to: recipient, error: errors.join('; ') || 'Email not configured' };
 };
 
 const sendOtpEmail = async ({ to, code, purpose = 'login', phone = '', minutes = OTP_MINUTES }) => {
