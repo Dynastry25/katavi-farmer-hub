@@ -35,7 +35,7 @@ router.get('/my', auth, async (req, res) => {
 router.get('/applications', auth, requirePermission('loans.moderate'), async (req, res) => {
   try {
     const filter = {};
-    if (['pending', 'approved', 'rejected', 'completed'].includes(req.query.status)) {
+    if (['pending', 'info_requested', 'approved', 'rejected', 'completed'].includes(req.query.status)) {
       filter.status = req.query.status;
     }
     const applications = await LoanApplication.find(filter)
@@ -75,6 +75,8 @@ router.post('/apply', requireRole('farmer', 'admin'), auditRoute({
       loan: mongoose.isValidObjectId(req.body.loan) ? req.body.loan : undefined,
       loanName: loanName.slice(0, 160),
       amount,
+      loanPurpose: String(req.body.loanPurpose || '').trim().slice(0, 300),
+      repaymentPlan: String(req.body.repaymentPlan || '').trim().slice(0, 4000),
       status: 'pending',
       repaymentStatus: 'none',
     });
@@ -96,7 +98,7 @@ router.post('/apply', requireRole('farmer', 'admin'), auditRoute({
 // Fields only staff may change: the decision and the repayment ledger.
 const STAFF_ONLY_FIELDS = ['status', 'repaymentStatus', 'remaining', 'nextPayment', 'repayments'];
 // Fields an owner may still correct while the application is awaiting a decision.
-const OWNER_EDITABLE_FIELDS = ['loan', 'loanName', 'amount'];
+const OWNER_EDITABLE_FIELDS = ['loan', 'loanName', 'amount', 'loanPurpose', 'repaymentPlan'];
 
 // PUT /api/v1/loans/applications/:id — owner (limited fields) or staff only
 router.put('/applications/:id', auth, auditRoute({
@@ -122,7 +124,7 @@ router.put('/applications/:id', auth, auditRoute({
         updates[key] = value;
       }
     } else {
-      if (existing.status !== 'pending') {
+      if (!['pending', 'info_requested'].includes(existing.status)) {
         return res.status(403).json({ message: 'Ombi lililoanza kushughulikiwa haliwezi kuhaririwa' });
       }
       const blocked = Object.keys(body).filter((key) => !OWNER_EDITABLE_FIELDS.includes(key));
@@ -133,6 +135,12 @@ router.put('/applications/:id', auth, auditRoute({
       }
       for (const key of OWNER_EDITABLE_FIELDS) {
         if (body[key] !== undefined) updates[key] = body[key];
+      }
+      // Supplying the requested information moves the application back into
+      // the review queue.
+      if (existing.status === 'info_requested') {
+        updates.status = 'pending';
+        updates.infoRequestNote = '';
       }
     }
 

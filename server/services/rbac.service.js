@@ -2,7 +2,7 @@
 // Admins can change the permissions of staff roles from the web portal.
 // The saved overrides live in PlatformSetting.rolePermissions.
 
-const STAFF_ROLES = ['admin', 'support', 'content_moderator', 'finance_officer', 'logistics'];
+const STAFF_ROLES = ['admin', 'support', 'content_moderator', 'finance_officer', 'lender', 'logistics'];
 
 const DEFAULT_ROLE_PERMISSIONS = {
   'users.view': ['admin', 'support'],
@@ -15,11 +15,11 @@ const DEFAULT_ROLE_PERMISSIONS = {
   'content.moderate': ['admin', 'content_moderator'],
   'content.manage': ['admin', 'content_moderator'],
   'market.prices': ['admin', 'content_moderator', 'finance_officer'],
-  'loans.moderate': ['admin', 'finance_officer'],
-  'loans.repayment': ['admin', 'finance_officer'],
+  'loans.moderate': ['admin', 'finance_officer', 'lender'],
+  'loans.repayment': ['admin', 'finance_officer', 'lender'],
   'disputes.resolve': ['admin', 'support'],
   'verifications.review': ['admin', 'support'],
-  'reports.view': ['admin', 'finance_officer'],
+  'reports.view': ['admin', 'finance_officer', 'lender'],
   'weather.manage': ['admin'],
   'logistics.view': ['admin', 'logistics'],
   'logistics.manage': ['admin', 'logistics'],

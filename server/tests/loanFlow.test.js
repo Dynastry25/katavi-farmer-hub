@@ -12,6 +12,7 @@ const approved = () => ({
   loanName: 'Mkopo wa mbegu',
   amount: '500,000',
   status: 'approved',
+  agreementSignedAt: new Date('2026-01-01'),
   repaymentStatus: 'none',
   remaining: '',
   repayments: [],
@@ -23,7 +24,10 @@ test('parseMoney reads comma formatted loan amounts', () => {
   assert.ok(Number.isNaN(parseMoney('')));
 });
 
-test('disbursement needs an approved loan and happens once', () => {
+test('disbursement needs a signed agreement and happens once', () => {
+  const noAgreement = { ...approved(), agreementSignedAt: null };
+  assert.match(applyDisbursement(noAgreement).error, /mkataba/);
+
   const pending = { ...approved(), status: 'pending' };
   assert.ok(applyDisbursement(pending).error);
 

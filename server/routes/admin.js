@@ -69,6 +69,7 @@ router.delete('/market-prices/:id', requirePermission('market.prices'), auditRou
 
 router.get('/loans', requirePermission('loans.moderate'), ctrl.getLoanApplications);
 router.put('/loans/:id/moderate', requirePermission('loans.moderate'), auditRoute({ action: 'moderate_loan', category: 'loan', targetType: 'LoanApplication' }), ctrl.moderateLoan);
+router.put('/loans/:id/agreement', requirePermission('loans.moderate'), auditRoute({ action: 'record_loan_agreement', category: 'loan', targetType: 'LoanApplication' }), ctrl.recordLoanAgreement);
 router.put('/loans/:id/repayment', requirePermission('loans.repayment'), auditRoute({ action: 'record_loan_repayment', category: 'loan', targetType: 'LoanApplication' }), ctrl.updateLoanRepayment);
 
 router.get('/groups', requirePermission('admin.only'), ctrl.getGroups);

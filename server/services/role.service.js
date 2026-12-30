@@ -11,6 +11,7 @@ const ALL_ROLES = [
   'support',
   'content_moderator',
   'finance_officer',
+  'lender',
 ];
 
 const SWITCHABLE_ROLES = ['farmer', 'buyer', 'seller', 'expert', 'logistics', 'warehouse'];

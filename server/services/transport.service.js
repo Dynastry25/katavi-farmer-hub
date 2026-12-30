@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+
 const roundFee = (value) => Math.round((Number(value) || 0) / 500) * 500;
 
 // Fare = base + per-km + per-kg. The provider's own per-km price wins over the
@@ -24,9 +26,14 @@ const makeTrackingCode = () => {
   return `TPK-${stamp}${random}`;
 };
 
+// 4-digit pickup OTP. Stored on the booking and shown only to the customer
+// and on the customer's tracking screen; the driver must enter it to start.
+const makePickupOtp = () => String(crypto.randomInt(1000, 10000));
+
 module.exports = {
   roundFee,
   transportFare,
   exceedsCapacity,
   makeTrackingCode,
+  makePickupOtp,
 };

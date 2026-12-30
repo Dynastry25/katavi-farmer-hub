@@ -22,6 +22,9 @@ const applyDisbursement = (application, { method = '', reference = '', date = ne
     return { error: 'Ombi hili haliko kwenye hali ya kuidhinishwa' };
   }
   if (application.disbursedAt) return { error: 'Mkopo huu umetolewa tayari' };
+  if (!application.agreementSignedAt) {
+    return { error: 'Sajili mkataba wa mkopo kwanza kabla ya kutoa fedha' };
+  }
 
   const amount = parseMoney(application.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -34,6 +37,11 @@ const applyDisbursement = (application, { method = '', reference = '', date = ne
   application.disbursementReference = String(reference || '').trim().slice(0, 80)
     || `DISB-${application._id || date.getTime()}`;
   if (!application.remaining) application.remaining = formatMoney(amount);
+  if (!application.nextPayment) {
+    const due = new Date(date);
+    due.setMonth(due.getMonth() + 1);
+    application.nextPayment = due.toISOString().split('T')[0];
+  }
   if (application.repaymentStatus === 'none' || application.repaymentStatus === 'paid') {
     application.repaymentStatus = 'partial';
   }

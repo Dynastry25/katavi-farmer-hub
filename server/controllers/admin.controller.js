@@ -475,36 +475,107 @@ exports.getLoanApplications = async (req, res) => {
 exports.moderateLoan = async (req, res) => {
   try {
     const { status } = req.body;
-    if (!['approved', 'rejected'].includes(status)) {
+    if (!['approved', 'rejected', 'info_requested'].includes(status)) {
       return res.status(400).json({ message: 'Hali siyo sahihi' });
     }
 
     const application = await LoanApplication.findById(req.params.id);
     if (!application) return res.status(404).json({ message: 'Maombi haya hayapatikani' });
+    if (application.disbursedAt) {
+      return res.status(400).json({ message: 'Mkopo huu umetolewa; hali yake haiwezi kubadilishwa' });
+    }
+
+    const infoRequestNote = String(req.body.infoRequestNote || '').trim().slice(0, 500);
+    if (status === 'info_requested' && infoRequestNote.length < 3) {
+      return res.status(400).json({ message: 'Toa maelezo ya taarifa zinazohitajika' });
+    }
 
     application.status = status;
+    application.infoRequestNote = status === 'info_requested' ? infoRequestNote : '';
+    application.reviewedBy = req.user._id;
+    application.reviewedAt = new Date();
     await application.save();
 
     if (application.user) {
       const { sendNotification } = require('../services/notification.service');
-      await sendNotification(application.user, {
-        title: status === 'approved' ? 'Maombi yako yamekubaliwa' : 'Maombi yako yamekataliwa',
-        message: `Maombi ya mkopo "${application.loanName}" yame${status === 'approved' ? 'kubaliwa' : 'kataliwa'}.`,
-        type: 'loan',
-      });
+      const isApproved = status === 'approved';
+      const title = isApproved
+        ? 'Maombi yako yamekubaliwa'
+        : status === 'rejected'
+          ? 'Maombi yako yamekataliwa'
+          : 'Taarifa zaidi zinahitajika';
+      const message = status === 'info_requested'
+        ? `Maombi ya mkopo "${application.loanName}" yanahitaji taarifa zaidi: ${infoRequestNote}`
+        : `Maombi ya mkopo "${application.loanName}" yame${isApproved ? 'kubaliwa' : 'kataliwa'}.`;
+      try {
+        await sendNotification(application.user, {
+          title,
+          message,
+          type: 'loan',
+          metadata: { applicationId: String(application._id) },
+        });
+      } catch (e) { /* best effort */ }
     }
 
     await AuditLog.create({
       user: req.user._id, userName: req.user.name, userRole: req.user.role,
       action: 'moderate_loan', category: 'loan',
       targetType: 'LoanApplication', targetId: application._id,
-      details: { loanName: application.loanName, newStatus: status },
+      details: { loanName: application.loanName, newStatus: status, infoRequestNote },
       ipAddress: req.ip,
     });
 
-    res.json({ message: `Maombi yame${status === 'approved' ? 'kubaliwa' : 'kukataliwa'}`, application });
+    const label = status === 'approved' ? 'kukubaliwa' : status === 'rejected' ? 'kukataliwa' : 'kuombwa taarifa zaidi';
+    res.json({ message: `Maombi yame${label}`, application });
   } catch (error) {
     console.error('Admin moderate loan error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+};
+
+exports.recordLoanAgreement = async (req, res) => {
+  try {
+    const application = await LoanApplication.findById(req.params.id);
+    if (!application) return res.status(404).json({ message: 'Maombi haya hayapatikani' });
+    if (application.status !== 'approved') {
+      return res.status(400).json({ message: 'Mkataba unaweza kusajiliwa kwa mkopo ulioidhinishwa tu' });
+    }
+    if (application.disbursedAt) {
+      return res.status(400).json({ message: 'Mkopo huu umetolewa tayari' });
+    }
+    if (application.agreementSignedAt) {
+      return res.status(400).json({ message: 'Mkataba wa mkopo huu umesajiliwa tayari' });
+    }
+
+    const reference = String(req.body.reference || '').trim().slice(0, 80)
+      || `AGR-${String(application._id).slice(-6).toUpperCase()}`;
+    application.agreementSignedAt = new Date();
+    application.agreementReference = reference;
+    await application.save();
+
+    if (application.user) {
+      try {
+        const { sendNotification } = require('../services/notification.service');
+        await sendNotification(application.user, {
+          title: 'Mkataba wa mkopo umesajiliwa',
+          message: `Mkataba wa mkopo "${application.loanName}" umesajiliwa (${reference}). Subiri kutolewa kwa fedha.`,
+          type: 'loan',
+          metadata: { applicationId: String(application._id) },
+        });
+      } catch (e) { /* best effort */ }
+    }
+
+    await AuditLog.create({
+      user: req.user._id, userName: req.user.name, userRole: req.user.role,
+      action: 'record_loan_agreement', category: 'loan',
+      targetType: 'LoanApplication', targetId: application._id,
+      details: { loanName: application.loanName, reference },
+      ipAddress: req.ip,
+    });
+
+    res.json({ message: 'Mkataba umesajiliwa', application });
+  } catch (error) {
+    console.error('Admin record loan agreement error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 };
@@ -872,10 +943,21 @@ exports.updateLoanRepayment = async (req, res) => {
     const application = await LoanApplication.findById(req.params.id);
     if (!application) return res.status(404).json({ message: 'Maombi ya mkopo hayapatikani' });
 
-    if (repaymentStatus) application.repaymentStatus = repaymentStatus;
-    if (remaining !== undefined) application.remaining = remaining;
-    if (nextPayment !== undefined) application.nextPayment = nextPayment;
+    if (repaymentStatus) {
+      if (!['none', 'partial', 'paid', 'overdue'].includes(repaymentStatus)) {
+        return res.status(400).json({ message: 'Hali ya marejesho siyo sahihi' });
+      }
+      application.repaymentStatus = repaymentStatus;
+    }
+    if (remaining !== undefined) application.remaining = String(remaining);
+    if (nextPayment !== undefined) application.nextPayment = String(nextPayment);
     if (Array.isArray(repayments)) application.repayments = repayments;
+    if (application.repaymentStatus === 'paid' && application.disbursedAt) {
+      application.remaining = '0';
+      application.status = 'completed';
+    } else if (application.repaymentStatus === 'overdue' && application.status === 'completed') {
+      application.status = 'approved';
+    }
     await application.save();
 
     if (application.user) {

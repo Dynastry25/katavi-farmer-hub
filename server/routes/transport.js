@@ -13,6 +13,7 @@ const {
   transportFare,
   exceedsCapacity,
   makeTrackingCode,
+  makePickupOtp,
 } = require('../services/transport.service');
 const { rankCarriers } = require('../services/matching.service');
 
@@ -89,6 +90,34 @@ const STATUS_MESSAGES = {
   cancelled: 'Ombi la usafiri limeghairiwa',
 };
 
+
+const isBookingProviderOwner = async (booking, user) => {
+  if (!booking) return false;
+  if (user.role === 'admin') return true;
+  if (!booking.transportProvider) return false;
+  const provider = await TransportProvider.findById(booking.transportProvider)
+    .select('owner')
+    .lean();
+  return Boolean(provider?.owner && String(provider.owner) === String(user._id));
+};
+
+const ensurePickupOtp = async (booking) => {
+  if (!booking.pickupOtp) {
+    booking.pickupOtp = makePickupOtp();
+    await booking.save();
+  }
+  return booking.pickupOtp;
+};
+
+// Drivers and vehicle owners never see the customer's pickup OTP.
+const publicBookingForDriver = (booking) => {
+  const data = { ...booking };
+  delete data.pickupOtp;
+  delete data.pickupOtpAttempts;
+  data.pickupOtpVerified = Boolean(booking.pickupOtpVerifiedAt);
+  return data;
+};
+
 // GET /api/v1/transport/providers
 router.get('/providers', async (req, res) => {
   try {
@@ -157,7 +186,7 @@ router.get('/match', async (req, res) => {
 });
 
 // GET /api/v1/transport/providers/mine — vehicles registered by the caller.
-router.get('/providers/mine', requireRole('logistics', 'admin'), async (req, res) => {
+router.get('/providers/mine', auth, async (req, res) => {
   try {
     const providers = await TransportProvider.find({ owner: req.user._id }).sort({ createdAt: -1 }).limit(100).lean();
     res.json(providers);
@@ -191,7 +220,7 @@ const canManageProvider = (provider, user) =>
   (provider.owner && String(provider.owner) === String(user._id));
 
 // PATCH /api/v1/transport/providers/:id — owner or admin
-router.patch('/providers/:id', requireRole('logistics', 'admin'), auditRoute({ action: 'update_transport_provider', category: 'transport', targetType: 'TransportProvider' }), async (req, res) => {
+router.patch('/providers/:id', auth, auditRoute({ action: 'update_transport_provider', category: 'transport', targetType: 'TransportProvider' }), async (req, res) => {
   try {
     const provider = await TransportProvider.findById(req.params.id);
     if (!provider) return res.status(404).json({ message: 'Mtoa huduma hayupo' });
@@ -325,7 +354,10 @@ router.post('/rates/reset', requireRole('admin'), auditRoute({ action: 'reset_tr
 // GET /api/v1/transport/bookings
 router.get('/bookings', auth, async (req, res) => {
   try {
-    const bookings = await TransportBooking.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(100).lean();
+    const bookings = await TransportBooking.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(100);
+    for (const booking of bookings) {
+      await ensurePickupOtp(booking);
+    }
     res.json({ bookings });
   } catch (error) {
     console.error('Get transport bookings error:', error);
@@ -396,6 +428,7 @@ router.post('/bookings', auth, auditRoute({
       totalAmount,
       scheduledDate,
       trackingCode: makeTrackingCode(),
+      pickupOtp: makePickupOtp(),
       notes: String(req.body.notes || '').trim().slice(0, 300),
       status: 'pending',
     });
@@ -419,20 +452,26 @@ router.post('/bookings', auth, auditRoute({
 
 // GET /api/v1/transport/bookings/all — requests for the caller's vehicles
 // (logistics), or everything for an admin.
-router.get('/bookings/all', requireRole('logistics', 'admin'), async (req, res) => {
+router.get('/bookings/all', auth, async (req, res) => {
   try {
     let filter = {};
     if (req.user.role !== 'admin') {
       const owned = await TransportProvider.find({ owner: req.user._id })
         .select('_id')
         .lean();
+      if (owned.length === 0 && req.user.role !== 'logistics') {
+        return res.status(403).json({
+          message: 'Dashibodi ya dereva inahitaji akaunti yenye gari lililosajiliwa',
+        });
+      }
       filter = { transportProvider: { $in: owned.map((p) => p._id) } };
     }
     const bookings = await TransportBooking.find(filter)
       .populate('user', 'name phone location district')
       .sort({ createdAt: -1 })
-      .limit(200);
-    res.json({ bookings });
+      .limit(200)
+      .lean();
+    res.json({ bookings: bookings.map(publicBookingForDriver) });
   } catch (error) {
     console.error('Get all transport bookings error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
@@ -445,21 +484,150 @@ router.get('/bookings/:id', auth, async (req, res) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(404).json({ message: 'Ombi halipo' });
     }
-    const booking = await TransportBooking.findById(req.params.id).lean();
+    const booking = await TransportBooking.findById(req.params.id);
     if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
 
-    if (req.user.role !== 'admin' && String(booking.user) !== String(req.user._id)) {
-      const provider = booking.transportProvider
-        ? await TransportProvider.findById(booking.transportProvider).select('owner').lean()
-        : null;
-      if (!provider?.owner || String(provider.owner) !== String(req.user._id)) {
-        return res.status(403).json({ message: 'Huna ruhusa kuona ombi hili' });
-      }
+    const isCustomer = String(booking.user) === String(req.user._id);
+    const isOwner = await isBookingProviderOwner(booking, req.user);
+    if (!isCustomer && !isOwner && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Huna ruhusa kuona ombi hili' });
     }
 
-    res.json({ booking });
+    if (isCustomer) {
+      await ensurePickupOtp(booking);
+      return res.json({ booking });
+    }
+    res.json({ booking: publicBookingForDriver(booking.toObject()) });
   } catch (error) {
     console.error('Get transport booking error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/transport/bookings/:id/verify-otp — vehicle owner confirms the
+// customer's pickup code before loading starts.
+router.post('/bookings/:id/verify-otp', auth, auditRoute({
+  action: 'verify_transport_pickup_otp',
+  category: 'booking',
+  targetType: 'TransportBooking',
+}), async (req, res) => {
+  try {
+    const booking = mongoose.isValidObjectId(req.params.id)
+      ? await TransportBooking.findById(req.params.id)
+      : null;
+    if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
+    if (!(await isBookingProviderOwner(booking, req.user))) {
+      return res.status(403).json({ message: 'Ombi hili si la gari lako' });
+    }
+    if (!booking.pickupOtp) {
+      return res.status(400).json({ message: 'Ombi hili haina OTP ya pickup' });
+    }
+    if (booking.pickupOtpVerifiedAt) {
+      return res.json({
+        verified: true,
+        booking: publicBookingForDriver(booking.toObject()),
+      });
+    }
+    if (booking.status !== 'accepted') {
+      return res.status(400).json({
+        message: 'Kubali ombi kwanza kabla ya kuthibitisha OTP',
+      });
+    }
+    if (Number(booking.pickupOtpAttempts || 0) >= 5) {
+      return res.status(429).json({
+        message: 'Majaribio mengi ya OTP. Mwombe mteja code mpya.',
+      });
+    }
+    const otp = String(req.body.otp || '').trim();
+    if (otp !== booking.pickupOtp) {
+      booking.pickupOtpAttempts = Number(booking.pickupOtpAttempts || 0) + 1;
+      await booking.save();
+      return res.status(400).json({ message: 'OTP si sahihi. Jaribu tena.' });
+    }
+    booking.pickupOtpVerifiedAt = new Date();
+    booking.pickupOtpAttempts = 0;
+    await booking.save();
+    res.json({
+      verified: true,
+      booking: publicBookingForDriver(booking.toObject()),
+    });
+  } catch (error) {
+    console.error('Verify transport pickup OTP error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+const GPS_STALE_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+// PATCH /api/v1/transport/bookings/:id/location — driver shares live GPS for
+// an accepted or in-transit trip.
+router.patch('/bookings/:id/location', auth, async (req, res) => {
+  try {
+    const lat = Number(req.body.lat ?? req.body.latitude);
+    const lng = Number(req.body.lng ?? req.body.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({ message: 'Nafasi ya GPS si sahihi' });
+    }
+    const booking = mongoose.isValidObjectId(req.params.id)
+      ? await TransportBooking.findById(req.params.id)
+      : null;
+    if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
+    if (!(await isBookingProviderOwner(booking, req.user))) {
+      return res.status(403).json({ message: 'Ombi hili si la gari lako' });
+    }
+    if (!['accepted', 'in_transit'].includes(booking.status)) {
+      return res.status(400).json({
+        message: 'Nafasi inaweza kushirikiwa kwa safari inayoendelea tu',
+      });
+    }
+    booking.driverLat = lat;
+    booking.driverLng = lng;
+    booking.locationUpdatedAt = new Date();
+    await booking.save();
+    res.json({
+      location: {
+        lat: booking.driverLat,
+        lng: booking.driverLng,
+        updatedAt: booking.locationUpdatedAt,
+      },
+    });
+  } catch (error) {
+    console.error('Update transport location error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// GET /api/v1/transport/bookings/:id/location — customer tracks the driver's
+// latest shared GPS position.
+router.get('/bookings/:id/location', auth, async (req, res) => {
+  try {
+    const booking = mongoose.isValidObjectId(req.params.id)
+      ? await TransportBooking.findById(req.params.id).lean()
+      : null;
+    if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
+    const isCustomer = String(booking.user) === String(req.user._id);
+    const isOwner = await isBookingProviderOwner(booking, req.user);
+    if (!isCustomer && !isOwner && req.user.role !== 'admin') {
+      return res.status(403).json({ message: 'Huna ruhusa kuona ombi hili' });
+    }
+    // Only expose a live GPS position while a trip is active and the fix is
+    // fresh (within 12 hours). Stale or post-trip positions are hidden so a
+    // driver is never tracked without an active trip.
+    const active = booking.status === 'accepted' || booking.status === 'in_transit';
+    const fresh = booking.locationUpdatedAt &&
+      (Date.now() - new Date(booking.locationUpdatedAt).getTime()) <= GPS_STALE_MS;
+    const lat = active && fresh ? booking.driverLat : null;
+    const lng = active && fresh ? booking.driverLng : null;
+    res.json({
+      status: booking.status,
+      lat,
+      lng,
+      updatedAt: active && fresh ? booking.locationUpdatedAt : null,
+      pickupOtpVerified: Boolean(booking.pickupOtpVerifiedAt),
+    });
+  } catch (error) {
+    console.error('Get transport location error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
@@ -533,11 +701,22 @@ router.post('/bookings/:id/rate', auth, auditRoute({
 // trip starts; the vehicle owner is told so they can free the slot.
 router.delete('/bookings/:id', auth, auditRoute({ action: 'cancel_transport_booking', category: 'booking', targetType: 'TransportBooking' }), async (req, res) => {
   try {
-    const booking = await TransportBooking.findOne({
-      _id: req.params.id,
-      user: req.user._id,
-    });
+    const booking = mongoose.isValidObjectId(req.params.id)
+      ? await TransportBooking.findById(req.params.id)
+      : null;
     if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
+    const isCustomer = String(booking.user) === String(req.user._id);
+    const isOwner = await isBookingProviderOwner(booking, req.user);
+    if (!isCustomer && !isOwner) {
+      return res.status(404).json({ message: 'Ombi halipo' });
+    }
+    // A vehicle owner can decline a pending request; only the customer can
+    // cancel an accepted trip.
+    if (!isCustomer && booking.status !== 'pending') {
+      return res.status(403).json({
+        message: 'Mteja pekee anaweza kughairi safari iliyokubaliwa',
+      });
+    }
     if (booking.status === 'in_transit') {
       return res.status(400).json({
         message: 'Mzigo uko njiani; wasiliana na mtoa huduma kughairi',
@@ -550,10 +729,19 @@ router.delete('/bookings/:id', auth, auditRoute({ action: 'cancel_transport_book
       return res.json({ message: 'Ombi limeghairiwa', booking });
     }
 
+    if (status === 'in_transit' && !booking.pickupOtpVerifiedAt) {
+      return res.status(400).json({
+        message: 'Thibitisha OTP ya kupakia kwanza kabla ya kuanza safari',
+      });
+    }
+
     const reason = String(req.body.reason || '').trim().slice(0, 200);
     booking.status = 'cancelled';
     booking.cancelledAt = new Date();
     booking.cancelReason = reason;
+    booking.driverLat = null;
+    booking.driverLng = null;
+    booking.locationUpdatedAt = null;
     await booking.save();
 
     const provider = booking.transportProvider
@@ -578,7 +766,7 @@ router.delete('/bookings/:id', auth, auditRoute({ action: 'cancel_transport_book
 });
 
 // PATCH /api/v1/transport/bookings/:id/status — logistics / admin
-router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRoute({
+router.patch('/bookings/:id/status', auth, auditRoute({
   action: 'update_transport_booking_status',
   category: 'booking',
   targetType: 'TransportBooking',
@@ -593,11 +781,8 @@ router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRou
     const booking = await TransportBooking.findById(req.params.id);
     if (!booking) return res.status(404).json({ message: 'Ombi halipo' });
 
-    if (req.user.role !== 'admin') {
-      const provider = await TransportProvider.findById(booking.transportProvider);
-      if (!provider || !provider.owner || String(provider.owner) !== String(req.user._id)) {
-        return res.status(403).json({ message: 'Ombi hili si la gari lako' });
-      }
+    if (!(await isBookingProviderOwner(booking, req.user))) {
+      return res.status(403).json({ message: 'Ombi hili si la gari lako' });
     }
 
     if (!canTransitionBooking(booking.status, status)) {
@@ -619,6 +804,11 @@ router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRou
       booking.deliveredAt = new Date();
     }
     booking.status = status;
+    if (status === 'completed' || status === 'cancelled') {
+      booking.driverLat = null;
+      booking.driverLng = null;
+      booking.locationUpdatedAt = null;
+    }
     await booking.save();
 
     const title = STATUS_MESSAGES[status];

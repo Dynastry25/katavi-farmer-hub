@@ -9,6 +9,8 @@ const cache = require('../services/cache.service');
 const { auditRoute } = require('../services/audit.service');
 const { buildListEnvelope } = require('../services/listResponse.service');
 const { freeSpaceBags, storageFee, reservedBagsFor } = require('../services/warehouse.service');
+const upload = require('../middleware/upload');
+const cloudinary = require('../config/cloudinary');
 
 const LIST_KEY = 'warehouses:list';
 
@@ -44,6 +46,11 @@ const warehouseFields = (body) => {
   if (body.feePerBagPerMonth !== undefined) data.feePerBagPerMonth = numeric(body.feePerBagPerMonth, 0);
   if (body.capacityBags !== undefined) data.capacityBags = numeric(body.capacityBags, 0);
   if (body.available !== undefined) data.available = Boolean(body.available);
+  if (body.imageUrl !== undefined) data.imageUrl = String(body.imageUrl).trim().slice(0, 500);
+  if (body.wrsLicensed !== undefined) data.wrsLicensed = Boolean(body.wrsLicensed);
+  if (body.wrsLicenseNumber !== undefined) {
+    data.wrsLicenseNumber = String(body.wrsLicenseNumber).trim().slice(0, 60);
+  }
   return data;
 };
 
@@ -64,7 +71,7 @@ router.get('/', async (req, res) => {
 });
 
 // GET /api/v1/warehouses/mine — warehouses registered by the caller.
-router.get('/mine', requireRole('logistics', 'admin'), async (req, res) => {
+router.get('/mine', auth, async (req, res) => {
   try {
     const warehouses = await Warehouse.find({ owner: req.user._id }).sort({ createdAt: -1 }).limit(100).lean();
     res.json(buildListEnvelope(warehouses, req.query));
@@ -75,7 +82,7 @@ router.get('/mine', requireRole('logistics', 'admin'), async (req, res) => {
 });
 
 // POST /api/v1/warehouses — register a warehouse (logistics partner or admin).
-router.post('/', requireRole('logistics', 'admin'), auditRoute({ action: 'create_warehouse', category: 'warehouse', targetType: 'Warehouse', targetId: () => undefined }), async (req, res) => {
+router.post('/', requireRole('logistics', 'warehouse', 'admin'), auditRoute({ action: 'create_warehouse', category: 'warehouse', targetType: 'Warehouse', targetId: () => undefined }), async (req, res) => {
   try {
     const data = warehouseFields(req.body);
     if (!data.name) {
@@ -97,7 +104,7 @@ router.post('/', requireRole('logistics', 'admin'), auditRoute({ action: 'create
 });
 
 // PATCH /api/v1/warehouses/:id — owner or admin.
-router.patch('/:id', requireRole('logistics', 'admin'), auditRoute({ action: 'update_warehouse', category: 'warehouse', targetType: 'Warehouse' }), async (req, res) => {
+router.patch('/:id', auth, auditRoute({ action: 'update_warehouse', category: 'warehouse', targetType: 'Warehouse' }), async (req, res) => {
   try {
     const warehouse = await Warehouse.findById(req.params.id);
     if (!warehouse) return res.status(404).json({ message: 'Ghala halipo' });
@@ -118,7 +125,7 @@ router.patch('/:id', requireRole('logistics', 'admin'), auditRoute({ action: 'up
 });
 
 // DELETE /api/v1/warehouses/:id — owner or admin.
-router.delete('/:id', requireRole('logistics', 'admin'), auditRoute({ action: 'delete_warehouse', category: 'warehouse', targetType: 'Warehouse' }), async (req, res) => {
+router.delete('/:id', auth, auditRoute({ action: 'delete_warehouse', category: 'warehouse', targetType: 'Warehouse' }), async (req, res) => {
   try {
     const warehouse = await Warehouse.findById(req.params.id);
     if (!warehouse) return res.status(404).json({ message: 'Ghala halipo' });
@@ -131,6 +138,42 @@ router.delete('/:id', requireRole('logistics', 'admin'), auditRoute({ action: 'd
   } catch (error) {
     console.error('Delete warehouse error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// POST /api/v1/warehouses/:id/image — owner or admin uploads a warehouse photo.
+router.post('/:id/image', auth, upload.single('image'), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(404).json({ message: 'Ghala halipo' });
+    }
+    const warehouse = await Warehouse.findById(req.params.id);
+    if (!warehouse) return res.status(404).json({ message: 'Ghala halipo' });
+    if (!canManageWarehouse(warehouse, req.user)) {
+      return res.status(403).json({ message: 'Huna ruhusa ya kubadilisha ghala hili' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ message: 'Hakuna picha iliyopakiwa' });
+    }
+    const result = await new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        {
+          folder: 'katavi-ekilimo/warehouses',
+          resource_type: 'image',
+          allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
+          transformation: [{ width: 1200, height: 675, crop: 'fill' }],
+        },
+        (error, uploaded) => (error ? reject(error) : resolve(uploaded)),
+      );
+      stream.end(req.file.buffer);
+    });
+    warehouse.imageUrl = result.secure_url;
+    await warehouse.save();
+    await cache.del(LIST_KEY);
+    res.json({ imageUrl: warehouse.imageUrl, warehouse });
+  } catch (error) {
+    console.error('Warehouse image upload error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea wakati wa kupakia picha' });
   }
 });
 
@@ -147,13 +190,18 @@ router.get('/bookings', auth, async (req, res) => {
 
 // GET /api/v1/warehouses/bookings/all — requests for the caller's warehouses
 // (logistics), or everything for an admin.
-router.get('/bookings/all', requireRole('logistics', 'admin'), async (req, res) => {
+router.get('/bookings/all', auth, async (req, res) => {
   try {
     let filter = {};
     if (req.user.role !== 'admin') {
       const owned = await Warehouse.find({ owner: req.user._id })
         .select('_id')
         .lean();
+      if (owned.length === 0 && !['logistics', 'warehouse'].includes(req.user.role)) {
+        return res.status(403).json({
+          message: 'Dashibodi ya ghala inahitaji akaunti yenye ghala lililosajiliwa',
+        });
+      }
       filter = { warehouse: { $in: owned.map((w) => w._id) } };
     }
     const bookings = await StorageBooking.find(filter)
@@ -236,7 +284,7 @@ router.post('/bookings', auth, auditRoute({
 });
 
 // PATCH /api/v1/warehouses/bookings/:id/status — warehouse owner or admin.
-router.patch('/bookings/:id/status', requireRole('logistics', 'admin'), auditRoute({
+router.patch('/bookings/:id/status', auth, auditRoute({
   action: 'update_storage_booking_status',
   category: 'booking',
   targetType: 'StorageBooking',

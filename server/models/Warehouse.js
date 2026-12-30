@@ -4,6 +4,9 @@ const { Schema } = mongoose;
 const WarehouseSchema = new Schema({
   owner: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   name: { type: String, required: true },
+  imageUrl: { type: String, default: '' },
+  wrsLicensed: { type: Boolean, default: false },
+  wrsLicenseNumber: { type: String, default: '' },
   location: { type: String, default: '' },
   sizeSqm: { type: Number, default: 0 },
   feePerBagPerDay: { type: Number, default: 0 },

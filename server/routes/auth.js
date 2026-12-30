@@ -17,7 +17,7 @@ const { audit, auditRoute } = require('../services/audit.service');
 const { commissionAmount, buildReference } = require('../services/agent.service');
 const { authorizedRoles, switchableRoles, canSwitchRole } = require('../services/role.service');
 
-const STAFF_ROLES = ['admin', 'support', 'content_moderator', 'finance_officer'];
+const STAFF_ROLES = ['admin', 'support', 'content_moderator', 'finance_officer', 'lender'];
 const PUBLIC_ROLES = ['farmer', 'buyer', 'seller', 'expert', 'logistics'];
 
 // Experts must show up in `/advice/experts` right after signing up, not only

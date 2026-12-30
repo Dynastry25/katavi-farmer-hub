@@ -60,15 +60,41 @@ router.post('/bookings/:id/movements', auth, auditRoute({
       return res.status(400).json({ message: 'Tarehe ya harakati si sahihi' });
     }
 
+    const optionalNumber = (value) => {
+      if (value === undefined || value === null || value === '') return null;
+      const num = Number(value);
+      return Number.isFinite(num) ? num : NaN;
+    };
+    const moisture = optionalNumber(req.body.moisture);
+    const impurities = optionalNumber(req.body.impurities);
+    const weightKg = optionalNumber(req.body.weightKg);
+    if (Number.isNaN(moisture) || Number.isNaN(impurities) || Number.isNaN(weightKg)) {
+      return res.status(400).json({ message: 'Namba za ukaguzi si sahihi' });
+    }
+    if ((moisture !== null && (moisture < 0 || moisture > 100)) ||
+        (impurities !== null && (impurities < 0 || impurities > 100)) ||
+        (weightKg !== null && weightKg < 0)) {
+      return res.status(400).json({ message: 'Thamani za ukaguzi ziko nje ya kiwango' });
+    }
+    const bagCount = Number(req.body.bags);
+    const avgKgPerBag = weightKg !== null && bagCount > 0
+      ? Math.round((weightKg / bagCount) * 10) / 10
+      : null;
+
     const base = {
       booking: booking._id,
       warehouse: booking.warehouse,
       user: booking.user,
       type,
-      bags: Number(req.body.bags),
+      bags: bagCount,
       grade: String(req.body.grade || '').trim(),
       note: String(req.body.note || '').trim(),
       lossReason,
+      moisture,
+      impurities,
+      weightKg,
+      avgKgPerBag,
+      inspectionNotes: String(req.body.inspectionNotes || '').trim().slice(0, 500),
       recordedBy: req.user._id,
       recordedByName: req.user.name || '',
       occurredAt,
@@ -89,15 +115,34 @@ router.post('/bookings/:id/movements', auth, auditRoute({
       return res.status(500).json({ message: 'Imeshindikana kutengeneza namba ya risiti' });
     }
 
+    const finalBalance = await bookingBalance(booking._id);
+    // First intake starts the storage lot; releasing the last bag closes it.
+    if (type === 'in' && booking.status === 'pending') {
+      booking.status = 'active';
+      await booking.save();
+    }
+    let lotClosed = false;
+    if (type === 'out' && Number(finalBalance.balance) <= 0 && booking.status === 'active') {
+      booking.status = 'completed';
+      await booking.save();
+      lotClosed = true;
+    }
+
     await sendNotification(booking.user, {
       title: type === 'in' ? 'Mazao yameingizwa ghalani' : type === 'out' ? 'Mazao yametolewa ghalani' : 'Upotezaji ghalani',
-      message: `${booking.warehouseName || 'Ghala'}: gunia ${movement.bags} (risiti ${movement.receiptNumber}).`,
+      message: `${booking.warehouseName || 'Ghala'}: gunia ${movement.bags} (risiti ${movement.receiptNumber}).` +
+        (lotClosed ? ' Loti yako imefungwa.' : ''),
       type: 'order',
       link: '/warehouse',
       metadata: { bookingId: String(booking._id), movementId: String(movement._id) },
     });
 
-    res.status(201).json({ movement, balance: await bookingBalance(booking._id) });
+    res.status(201).json({
+      movement,
+      balance: finalBalance,
+      bookingStatus: booking.status,
+      lotClosed,
+    });
   } catch (error) {
     console.error('Record warehouse movement error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
