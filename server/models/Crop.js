@@ -22,6 +22,20 @@ const cropSchema = new mongoose.Schema({
   reservedQuantity: { type: Number, default: 0 },
   status: { type: String, enum: ['available', 'sold', 'reserved', 'rejected', 'low_stock', 'out_of_stock'], default: 'available' },
   harvestDate: { type: String, default: '' },
+  // Seller's own headline; `name` stays the crop type used for price limits.
+  title: { type: String, default: '', trim: true, maxlength: 120 },
+  ward: { type: String, default: '', trim: true, maxlength: 80 },
+  // First entry mirrors `image`, the cover older clients read.
+  images: { type: [String], default: [] },
+  minOrder: { type: Number, default: 0, min: 0 },
+  qualityNotes: { type: String, default: '', maxlength: 500 },
+  deliveryOptions: {
+    type: [{ type: String, enum: ['buyer_pickup', 'seller_delivery', 'platform_transport'] }],
+    default: [],
+  },
+  availableFrom: { type: Date, default: null },
+  // False only while a listing has no photo: a draft that buyers cannot see.
+  published: { type: Boolean, default: true },
   // Self-declared post-harvest measurements; the score and grade are derived
   // server-side so listings cannot pick their own grade.
   quality: {

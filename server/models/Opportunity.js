@@ -5,6 +5,7 @@ const EMPLOYMENT_TYPES = ['permanent', 'seasonal', 'daily', 'contract'];
 const PAY_UNITS = ['day', 'week', 'month', 'task', 'total'];
 const OPPORTUNITY_CATEGORIES = [
   'harvest_labor',
+  'weeding',
   'farm_management',
   'transport',
   'warehouse',
@@ -37,6 +38,15 @@ const opportunitySchema = new mongoose.Schema({
   currency: { type: String, default: 'TZS' },
   positions: { type: Number, default: 1, min: 1, max: 1000 },
   requirements: { type: String, default: '', maxlength: 1000 },
+  skills: { type: [{ type: String, trim: true, maxlength: 30 }], default: [] },
+  benefits: {
+    type: [{ type: String, enum: ['food', 'water', 'transport', 'tools', 'lodging'] }],
+    default: [],
+  },
+  payday: { type: String, enum: ['', 'same_day', 'weekly', 'month_end', 'on_completion'], default: '' },
+  workHours: { type: String, default: '', trim: true, maxlength: 80 },
+  durationValue: { type: Number, default: 0, min: 0, max: 366 },
+  durationUnit: { type: String, enum: ['day', 'week', 'month'], default: 'day' },
   contactPhone: { type: String, default: '', maxlength: 20 },
   startDate: { type: Date, default: null },
   deadline: { type: Date, default: null },

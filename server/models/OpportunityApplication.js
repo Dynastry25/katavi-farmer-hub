@@ -21,6 +21,22 @@ const opportunityApplicationSchema = new mongoose.Schema({
   // Snapshot of what the applicant offered so later profile edits do not
   // rewrite the employer's record of the application.
   experience: { type: String, default: '', maxlength: 500 },
+  skills: { type: [{ type: String, trim: true, maxlength: 30 }], default: [] },
+  experienceYears: { type: Number, default: 0, min: 0, max: 60 },
+  availableFrom: { type: Date, default: null },
+  documents: {
+    type: [new mongoose.Schema({
+      name: { type: String, default: '', maxlength: 120 },
+      url: { type: String, required: true, maxlength: 500 },
+    }, { _id: false })],
+    default: [],
+  },
+  // When the applicant agreed to share their profile with this employer.
+  consentAt: { type: Date, default: null },
+  // First time the employer opened the application ("Inakaguliwa").
+  viewedAt: { type: Date, default: null },
+  interviewAt: { type: Date, default: null },
+  interviewPlace: { type: String, default: '', maxlength: 160 },
   status: { type: String, enum: APPLICATION_STATUSES, default: 'pending' },
   statusUpdatedAt: { type: Date, default: Date.now },
   completionRequestedAt: { type: Date, default: null },

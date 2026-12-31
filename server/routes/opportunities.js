@@ -6,6 +6,7 @@ const Opportunity = require('../models/Opportunity');
 const OpportunityApplication = require('../models/OpportunityApplication');
 const Rating = require('../models/Rating');
 const User = require('../models/User');
+const WorkerProfile = require('../models/WorkerProfile');
 const { auth, optionalAuth } = require('../middleware/auth');
 const { STAFF_ROLES, requirePermission } = require('../middleware/roleCheck');
 const { auditRoute } = require('../services/audit.service');
@@ -24,6 +25,14 @@ const {
   nextOpportunityStatus,
   PAYMENT_METHODS,
 } = require('../services/opportunity.service');
+const {
+  vacancyFields,
+  applicationFields,
+  workerProfileFields,
+  isHired,
+  canSeeWorkerPhone,
+  hiredDelta,
+} = require('../services/job.service');
 
 const LIST_PREFIX = 'opportunities:list:';
 const PAGE_LIMIT = 30;
@@ -63,10 +72,93 @@ const dateOrNull = (value) => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
+// Employers' numbers are for hired workers, not for the public feed.
+const withoutPhone = ({ contactPhone, ...posting }) => posting;
+
+// A posting's badge follows the owner's KYC state today, not the day it was posted.
+const withOwners = async (items) => {
+  const owners = await User.find({ _id: { $in: items.map((item) => item.owner) } })
+    .select('isVerified').lean();
+  const verified = new Map(owners.map((row) => [String(row._id), Boolean(row.isVerified)]));
+  return items.map((item) => ({
+    ...item,
+    ownerVerified: verified.get(String(item.owner)) || false,
+  }));
+};
+
+const workerRatings = async (userId) => {
+  const ratings = await Rating.find({ ratedUser: userId, type: 'employer_to_worker' })
+    .sort({ createdAt: -1 })
+    .limit(20)
+    .lean();
+  const average = ratings.length
+    ? Math.round((ratings.reduce((sum, row) => sum + row.rating, 0) / ratings.length) * 10) / 10
+    : 0;
+  return { ratings, average };
+};
+
+// Jobs finished through the platform, each with the employer's rating.
+const platformJobs = async (userId, ratings) => {
+  const done = await OpportunityApplication.find({ applicant: userId, status: 'completed' })
+    .sort({ completedAt: -1 })
+    .limit(10)
+    .lean();
+  const postings = await Opportunity.find({ _id: { $in: done.map((row) => row.opportunity) } })
+    .select('title ownerName').lean();
+  const byId = new Map(postings.map((row) => [String(row._id), row]));
+  const rated = new Map(ratings.map((row) => [String(row.ratedApplication), row]));
+  return done.map((row) => {
+    const posting = byId.get(String(row.opportunity)) || {};
+    const rating = rated.get(String(row._id));
+    return {
+      id: row._id,
+      title: posting.title || '',
+      employer: posting.ownerName || '',
+      completedAt: row.completedAt,
+      rating: rating ? rating.rating : 0,
+      comment: rating ? rating.comment || '' : '',
+    };
+  });
+};
+
+const workView = (profile, { withPhones }) => {
+  const row = profile || {};
+  return {
+    available: row.available !== false,
+    days: row.days || [],
+    skillYears: row.skillYears || [],
+    history: row.history || [],
+    referees: (row.referees || []).map((item) => ({
+      ...item, phone: withPhones ? item.phone : '',
+    })),
+    certificates: row.certificates || [],
+  };
+};
+
+const ownWorkerProfile = async (userId) => {
+  const [user, profile, { ratings, average }, completedJobs] = await Promise.all([
+    User.findById(userId)
+      .select('name profilePicture phone district ward village bio skills availability isVerified phoneVerified createdAt')
+      .lean(),
+    WorkerProfile.findOne({ user: userId }).lean(),
+    workerRatings(userId),
+    OpportunityApplication.countDocuments({ applicant: userId, status: 'completed' }),
+  ]);
+  return {
+    worker: { id: userId, ...user, _id: undefined, memberSince: user.createdAt },
+    work: workView(profile, { withPhones: true }),
+    jobs: await platformJobs(userId, ratings),
+    stats: { completedJobs, ratingAverage: average, ratingCount: ratings.length },
+  };
+};
+
 // GET /api/v1/opportunities — public job and business feed
 router.get('/', optionalAuth, async (req, res) => {
   try {
     const filter = buildListFilter(req.query);
+    filter.$and = [{
+      $or: [{ deadline: null }, { deadline: { $gte: new Date() } }],
+    }];
     const page = Math.max(Number(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(Number(req.query.limit) || PAGE_LIMIT, 1), 50);
 
@@ -79,7 +171,7 @@ router.get('/', optionalAuth, async (req, res) => {
           .lean(),
         Opportunity.countDocuments(filter),
       ]);
-      return { items, total, page, pages: Math.ceil(total / limit) || 1 };
+      return { items: (await withOwners(items)).map(withoutPhone), total, page, pages: Math.ceil(total / limit) || 1 };
     };
 
     // Anonymous feeds are cached; a signed-in response carries per-user flags.
@@ -121,6 +213,46 @@ router.get('/my', auth, async (req, res) => {
   }
 });
 
+// GET /api/v1/opportunities/worker-profile — the caller's own work profile
+router.get('/worker-profile', auth, async (req, res) => {
+  try {
+    res.json(await ownWorkerProfile(req.user._id));
+  } catch (error) {
+    console.error('Own worker profile error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
+// PUT /api/v1/opportunities/worker-profile
+router.put('/worker-profile', auth, auditRoute({
+  action: 'update_worker_profile',
+  category: 'employment',
+  targetType: 'WorkerProfile',
+}), async (req, res) => {
+  try {
+    const current = await WorkerProfile.findOne({ user: req.user._id }).lean();
+    const fields = workerProfileFields(req.body, current || {});
+    await WorkerProfile.updateOne(
+      { user: req.user._id },
+      { $set: fields },
+      { upsert: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+    const account = {};
+    if (fields.skillYears) account.skills = fields.skillYears.map((row) => row.name);
+    if (req.body.bio !== undefined) account.bio = String(req.body.bio || '').trim().slice(0, 600);
+    if (req.body.availability !== undefined) {
+      account.availability = String(req.body.availability || '').trim().slice(0, 200);
+    }
+    if (Object.keys(account).length) {
+      await User.updateOne({ _id: req.user._id }, { $set: account });
+    }
+    res.json(await ownWorkerProfile(req.user._id));
+  } catch (error) {
+    console.error('Update worker profile error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
 // GET /api/v1/opportunities/applications/my — applications the caller sent
 router.get('/applications/my', auth, async (req, res) => {
   try {
@@ -132,12 +264,14 @@ router.get('/applications/my', auth, async (req, res) => {
 
     const opportunities = await Opportunity.find({
       _id: { $in: applications.map((row) => row.opportunity) },
-    }).select('title kind category status district payAmount payUnit ownerName').lean();
+    }).select('title kind category status district ward village payAmount payUnit ownerName owner startDate contactPhone').lean();
     const byId = new Map(opportunities.map((row) => [String(row._id), row]));
 
     res.json(buildListEnvelope(applications.map((row) => ({
       ...row,
-      opportunity: byId.get(String(row.opportunity)) || null,
+      opportunity: byId.has(String(row.opportunity))
+        ? (isHired(row.status) ? (posting) => posting : withoutPhone)(byId.get(String(row.opportunity)))
+        : null,
     })), req.query));
   } catch (error) {
     console.error('My applications error:', error);
@@ -167,19 +301,21 @@ router.get('/applications/:id/profile', auth, async (req, res) => {
       .select('name profilePicture phone district ward village bio skills availability isVerified phoneVerified trustScore createdAt')
       .lean();
 
-    const [ratings, completedJobs] = await Promise.all([
-      Rating.find({ ratedUser: application.applicant, type: 'employer_to_worker' })
-        .sort({ createdAt: -1 })
-        .limit(20)
-        .lean(),
+    if (isOwner && !application.viewedAt) {
+      await OpportunityApplication.updateOne(
+        { _id: application._id }, { $set: { viewedAt: new Date() } }
+      );
+    }
+    const showPhone = canSeeWorkerPhone({ status: application.status, isApplicant });
+
+    const [{ ratings, average: ratingAverage }, work, completedJobs] = await Promise.all([
+      workerRatings(application.applicant),
+      WorkerProfile.findOne({ user: application.applicant }).lean(),
       OpportunityApplication.countDocuments({
         applicant: application.applicant,
         status: 'completed',
       }),
     ]);
-    const ratingAverage = ratings.length
-      ? Math.round((ratings.reduce((sum, row) => sum + row.rating, 0) / ratings.length) * 10) / 10
-      : 0;
 
     res.json({
       application: {
@@ -187,6 +323,12 @@ router.get('/applications/:id/profile', auth, async (req, res) => {
         status: application.status,
         experience: application.experience || '',
         message: application.message || '',
+        skills: application.skills || [],
+        experienceYears: application.experienceYears || 0,
+        availableFrom: application.availableFrom,
+        documents: application.documents || [],
+        interviewAt: application.interviewAt,
+        interviewPlace: application.interviewPlace || '',
         createdAt: application.createdAt,
         opportunityId: opportunity._id,
         opportunityTitle: opportunity.title,
@@ -197,7 +339,7 @@ router.get('/applications/:id/profile', auth, async (req, res) => {
         id: application.applicant,
         name: (worker && worker.name) || application.applicantName,
         profilePicture: (worker && worker.profilePicture) || '',
-        phone: (worker && worker.phone) || '',
+        phone: (showPhone && worker && worker.phone) || '',
         district: (worker && worker.district) || '',
         ward: (worker && worker.ward) || '',
         village: (worker && worker.village) || '',
@@ -209,6 +351,8 @@ router.get('/applications/:id/profile', auth, async (req, res) => {
         trustScore: (worker && worker.trustScore) || 0,
         memberSince: worker ? worker.createdAt : application.createdAt,
       },
+      work: workView(work, { withPhones: showPhone }),
+      jobs: await platformJobs(application.applicant, ratings),
       stats: {
         completedJobs,
         ratingAverage,
@@ -236,14 +380,20 @@ router.post('/', auth, auditRoute({
 }), async (req, res) => {
   try {
     const user = req.user;
-    const verified = user.phoneVerified || user.isVerified || STAFF_ROLES.includes(user.role);
+    const body = req.body || {};
+    const isJob = body.kind !== 'business';
+    const kycVerified = user.isVerified || STAFF_ROLES.includes(user.role);
+    // Vacancies need a verified employer; other business posts a verified phone.
+    const verified = kycVerified || (!isJob && user.phoneVerified);
     if (!verified) {
       return res.status(403).json({
-        message: 'Thibitisha namba yako ya simu kabla ya kutangaza fursa',
+        code: isJob ? 'EMPLOYER_NOT_VERIFIED' : 'PHONE_NOT_VERIFIED',
+        message: isJob
+          ? 'Kamilisha uhakiki wa akaunti yako kabla ya kutangaza kazi'
+          : 'Thibitisha namba yako ya simu kabla ya kutangaza fursa',
       });
     }
 
-    const body = req.body || {};
     const title = String(body.title || '').trim();
     const description = String(body.description || '').trim();
     if (title.length < 6) {
@@ -275,6 +425,7 @@ router.post('/', auth, auditRoute({
       requirements: String(body.requirements || '').slice(0, 1000),
       contactPhone: String(body.contactPhone || user.phone || '').slice(0, 20),
       startDate: dateOrNull(body.startDate),
+      ...vacancyFields(body),
       deadline,
       posterVerified: verified,
       posterVerifiedAt: verified ? new Date() : null,
@@ -300,7 +451,26 @@ router.get('/:id', optionalAuth, async (req, res) => {
     const opportunity = await Opportunity.findById(req.params.id).lean();
     if (!opportunity) return res.status(404).json({ message: 'Fursa haipatikani' });
 
-    const payload = { ...opportunity };
+    const [owner, ownerRatings, postings] = await Promise.all([
+      User.findById(opportunity.owner).select('name profilePicture isVerified createdAt').lean(),
+      Rating.find({ ratedUser: opportunity.owner, type: 'worker_to_employer' }).select('rating').lean(),
+      Opportunity.countDocuments({ owner: opportunity.owner, kind: 'job' }),
+    ]);
+    const payload = {
+      ...withoutPhone(opportunity),
+      ownerVerified: Boolean(owner && owner.isVerified),
+      employer: {
+        name: (owner && owner.name) || opportunity.ownerName,
+        photo: (owner && owner.profilePicture) || '',
+        verified: Boolean(owner && owner.isVerified),
+        memberSince: owner ? owner.createdAt : null,
+        postings,
+        ratingCount: ownerRatings.length,
+        rating: ownerRatings.length
+          ? Math.round((ownerRatings.reduce((sum, row) => sum + row.rating, 0) / ownerRatings.length) * 10) / 10
+          : 0,
+      },
+    };
     if (req.user) {
       payload.isOwner = String(opportunity.owner) === String(req.user._id);
       const application = await OpportunityApplication.findOne({
@@ -308,6 +478,9 @@ router.get('/:id', optionalAuth, async (req, res) => {
         applicant: req.user._id,
       }).select('status createdAt').lean();
       payload.myApplication = application || null;
+      if (payload.isOwner || (application && isHired(application.status))) {
+        payload.contactPhone = opportunity.contactPhone;
+      }
     }
     res.json(payload);
   } catch (error) {
@@ -352,6 +525,7 @@ router.put('/:id', auth, auditRoute({
     if (body.contactPhone !== undefined) {
       opportunity.contactPhone = String(body.contactPhone).slice(0, 20);
     }
+    Object.assign(opportunity, vacancyFields(body));
     if (body.startDate !== undefined) opportunity.startDate = dateOrNull(body.startDate);
     if (body.deadline !== undefined) opportunity.deadline = dateOrNull(body.deadline);
     if (body.status !== undefined) {
@@ -419,6 +593,13 @@ router.post('/:id/apply', auth, auditRoute({
       return res.status(400).json({ message: 'Muda wa maombi umekwisha' });
     }
 
+    if (opportunity.kind === 'job' && req.body.consent !== true) {
+      return res.status(400).json({
+        code: 'CONSENT_REQUIRED',
+        message: 'Kubali mwajiri aone wasifu na ombi lako kabla ya kutuma',
+      });
+    }
+
     const age = ageFromDateOfBirth(req.user.dateOfBirth);
     if (age !== null && age < (opportunity.minimumAge || 18)) {
       return res.status(403).json({
@@ -440,8 +621,8 @@ router.post('/:id/apply', auth, auditRoute({
         opportunity: opportunity._id,
         applicant: req.user._id,
         applicantName: req.user.name || '',
-        message: String(req.body.message || '').slice(0, 1000),
-        experience: String(req.body.experience || '').slice(0, 500),
+        ...applicationFields(req.body),
+        consentAt: req.body.consent === true ? new Date() : null,
       });
     } catch (error) {
       if (error.code === 11000) {
@@ -484,12 +665,22 @@ router.get('/:id/applications', auth, async (req, res) => {
 
     const applicants = await User.find({
       _id: { $in: applications.map((row) => row.applicant) },
-    }).select('name phone district ward village phoneVerified isVerified trustScore').lean();
+    }).select('name phone profilePicture district ward village phoneVerified isVerified trustScore').lean();
     const byId = new Map(applicants.map((row) => [String(row._id), row]));
 
     const ratings = await Rating.find({
       ratedApplication: { $in: applications.map((row) => row._id) },
     }).select('ratedApplication type rating comment rater raterName createdAt').lean();
+    const averages = await Rating.aggregate([
+      {
+        $match: {
+          ratedUser: { $in: applications.map((row) => row.applicant) },
+          type: 'employer_to_worker',
+        },
+      },
+      { $group: { _id: '$ratedUser', average: { $avg: '$rating' }, count: { $sum: 1 } } },
+    ]);
+    const averageByUser = new Map(averages.map((row) => [String(row._id), row]));
     const ratingsByApplication = new Map();
     for (const rating of ratings) {
       const key = String(rating.ratedApplication);
@@ -499,11 +690,15 @@ router.get('/:id/applications', auth, async (req, res) => {
 
     res.json(buildListEnvelope(applications.map((row) => {
       const profile = byId.get(String(row.applicant)) || {};
+      const score = averageByUser.get(String(row.applicant));
       return {
         ...row,
         applicantProfile: {
           name: profile.name || row.applicantName,
-          phone: profile.phone || '',
+          phone: isHired(row.status) ? profile.phone || '' : '',
+          photo: profile.profilePicture || '',
+          rating: score ? Math.round(score.average * 10) / 10 : 0,
+          ratingCount: score ? score.count : 0,
           district: profile.district || '',
           ward: profile.ward || '',
           village: profile.village || '',
@@ -553,14 +748,24 @@ router.put('/applications/:id', auth, auditRoute({
       });
     }
 
+    const previous = application.status;
+    if (hiredDelta(previous, next) > 0 && opportunity.acceptedCount >= opportunity.positions) {
+      return res.status(400).json({ message: 'Nafasi zote za kazi hii zimejaa' });
+    }
+    if (next === 'shortlisted') {
+      application.interviewAt = dateOrNull(req.body.interviewAt);
+      application.interviewPlace = String(req.body.interviewPlace || '').trim().slice(0, 160);
+    }
+
     application.status = next;
     application.statusUpdatedAt = new Date();
     if (next === 'completion_requested') application.completionRequestedAt = new Date();
     if (next === 'completed') application.completedAt = new Date();
     await application.save();
 
-    if (next === 'accepted') {
-      opportunity.acceptedCount += 1;
+    const delta = hiredDelta(previous, next);
+    if (delta !== 0) {
+      opportunity.acceptedCount = Math.max(0, opportunity.acceptedCount + delta);
       opportunity.status = nextOpportunityStatus({
         status: opportunity.status,
         positions: opportunity.positions,
@@ -583,7 +788,9 @@ router.put('/applications/:id', auth, auditRoute({
       });
     } else if (next !== 'withdrawn') {
       const labels = {
-        shortlisted: 'umeorodheshwa kwa mahojiano',
+        shortlisted: application.interviewAt
+          ? `umeorodheshwa kwa mahojiano ${application.interviewAt.toLocaleString('sw-TZ', { timeZone: 'Africa/Dar_es_Salaam', dateStyle: 'medium', timeStyle: 'short' })}`
+          : 'umeorodheshwa kwa mahojiano',
         accepted: 'umekubaliwa',
         rejected: 'haukufanikiwa',
         completed: 'umekamilisha kazi',

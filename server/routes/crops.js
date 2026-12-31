@@ -7,6 +7,18 @@ const upload = require('../middleware/upload');
 const cloudinary = require('../config/cloudinary');
 const { normalizeStock, ensureStockPersisted } = require('../services/crop.stock.service');
 const { searchRegex, literalRegex } = require('../utils/safeRegex');
+const User = require('../models/User');
+const Order = require('../models/Order');
+const CropOffer = require('../models/CropOffer');
+const { auth } = require('../middleware/auth');
+const { STAFF_ROLES } = require('../middleware/roleCheck');
+const {
+  MAX_LISTING_IMAGES,
+  UNVERIFIED_LISTING_LIMIT,
+  listingFields,
+  normalizeGrade,
+  canAddListing,
+} = require('../services/listing.service');
 const { normalizeUnit, normalizeAnimal, lowStockThreshold } = require('../config/livestock');
 
 const uploadToCloudinary = (file) => {
@@ -37,6 +49,58 @@ const validatePriceLimit = async ({ name, price }) => {
   return null;
 };
 
+// Statuses in which buyer and seller already have a deal together.
+const DEAL_STATUSES = ['approved', 'partially_approved', 'delivered', 'completed'];
+
+const liveListingCount = (userId) => Crop.countDocuments({
+  farmer: userId,
+  status: { $nin: ['sold', 'rejected', 'out_of_stock'] },
+});
+
+const isSellerVerified = (user) => Boolean(user.isVerified) || STAFF_ROLES.includes(user.role);
+
+// Buyers judge a listing by who sells it, so every listing carries the seller's
+// real verification state instead of a decorative badge.
+const withSellers = async (views) => {
+  const ids = [...new Set(views.map((view) => String(view.farmer || '')).filter(Boolean))];
+  if (!ids.length) return views;
+  const sellers = await User.find({ _id: { $in: ids } }).select('isVerified').lean();
+  const verified = new Map(sellers.map((row) => [String(row._id), Boolean(row.isVerified)]));
+  return views.map((view) => ({
+    ...view,
+    sellerVerified: verified.get(String(view.farmer)) || false,
+  }));
+};
+
+// Detail-only facts. The phone number stays hidden until the two sides have an
+// agreed order.
+const sellerDetails = async (crop, viewer) => {
+  if (!crop.farmer) return null;
+  const seller = await User.findById(crop.farmer)
+    .select('name profilePicture phone isVerified').lean();
+  if (!seller) return null;
+  const [sales, ratings, deal] = await Promise.all([
+    Order.countDocuments({ farmer: crop.farmer, status: { $in: ['delivered', 'completed'] } }),
+    require('../models/Rating').aggregate([
+      { $match: { ratedUser: crop.farmer } },
+      { $group: { _id: null, average: { $avg: '$rating' }, count: { $sum: 1 } } },
+    ]),
+    viewer
+      ? Order.exists({ farmer: crop.farmer, buyer: viewer._id, status: { $in: DEAL_STATUSES } })
+      : null,
+  ]);
+  return {
+    id: String(crop.farmer),
+    name: seller.name || crop.farmerName,
+    photo: seller.profilePicture || '',
+    verified: Boolean(seller.isVerified),
+    sales,
+    rating: ratings.length ? Math.round(ratings[0].average * 10) / 10 : 0,
+    ratingCount: ratings.length ? ratings[0].count : 0,
+    phone: deal ? seller.phone || '' : '',
+  };
+};
+
 // Normalize stock fields for display. Crops created before the stock-management
 // schema store legacy quantities (e.g. "500" instead of "500 kg") with a defaulted
 // stockQuantity of 0. Backfill source stock from the legacy quantity and persist
@@ -51,6 +115,8 @@ router.get('/', optionalAuth, async (req, res) => {
         return res.status(401).json({ message: 'Unahitaji kuingia kuona mazao yako' });
       }
       query.farmer = req.user._id;
+    } else {
+      query.published = { $ne: false };
     }
 
     if (category && category !== 'all') query.category = category;
@@ -59,6 +125,7 @@ router.get('/', optionalAuth, async (req, res) => {
     if (searchFilter) {
       query.$or = [
         { name: searchFilter },
+        { title: searchFilter },
         { description: searchFilter },
         { farmerName: searchFilter },
         { animal: searchFilter },
@@ -77,20 +144,50 @@ router.get('/', optionalAuth, async (req, res) => {
       const view = await ensureStockPersisted(Crop, crop);
       out.push(view);
     }
-    res.json(out);
+    res.json(await withSellers(out));
   } catch (error) {
     console.error('Get crops error:', error);
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
 });
 
+// GET /api/crops/limits — how many listings the seller may still publish
+router.get('/limits', auth, async (req, res) => {
+  try {
+    const verified = isSellerVerified(req.user);
+    res.json({
+      verified,
+      used: await liveListingCount(req.user._id),
+      limit: verified ? 0 : UNVERIFIED_LISTING_LIMIT,
+      maxImages: MAX_LISTING_IMAGES,
+    });
+  } catch (error) {
+    console.error('Listing limits error:', error);
+    res.status(500).json({ message: 'Hitilafu imetokea' });
+  }
+});
+
 // GET /api/crops/:id
-router.get('/:id', async (req, res) => {
+router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const crop = await Crop.findById(req.params.id);
     if (!crop) return res.status(404).json({ message: 'Zao hili halipatikani' });
     const view = await ensureStockPersisted(Crop, crop);
-    res.json(view);
+    const seller = await sellerDetails(crop, req.user);
+    const myOffer = req.user
+      ? await CropOffer.findOne({
+        crop: crop._id,
+        buyer: req.user._id,
+        status: 'pending',
+        expiresAt: { $gt: new Date() },
+      }).select('_id').lean()
+      : null;
+    res.json({
+      ...view,
+      seller,
+      sellerVerified: Boolean(seller && seller.verified),
+      myOfferId: myOffer ? String(myOffer._id) : '',
+    });
   } catch (error) {
     res.status(500).json({ message: 'Hitilafu imetokea' });
   }
@@ -102,6 +199,18 @@ router.post('/', requireRole('farmer', 'admin'), async (req, res) => {
     const priceError = await validatePriceLimit({ name: req.body.name, price: req.body.price });
     if (priceError) return res.status(400).json({ message: priceError });
 
+    const used = await liveListingCount(req.user._id);
+    if (!canAddListing({ verified: isSellerVerified(req.user), used })) {
+      return res.status(403).json({
+        code: 'LISTING_LIMIT',
+        message: `Umefikia kikomo cha matangazo ${UNVERIFIED_LISTING_LIMIT}. Kamilisha uhakiki kuweka zaidi.`,
+      });
+    }
+
+    const extra = listingFields(req.body);
+    const cover = (extra.images && extra.images[0]) || req.body.image || '';
+    const grade = normalizeGrade(req.body.grade);
+
     const unit = normalizeUnit(req.body.unit);
     const stockQuantity = Math.max(0, Number(req.body.stockQuantity) || Number(req.body.quantity) || 0);
     const lowStock = lowStockThreshold(req.body.category);
@@ -111,7 +220,12 @@ router.post('/', requireRole('farmer', 'admin'), async (req, res) => {
       animal: normalizeAnimal(req.body.animal),
       price: req.body.price,
       description: req.body.description,
-      image: req.body.image,
+      ...extra,
+      image: cover,
+      images: extra.images && extra.images.length ? extra.images : (cover ? [cover] : []),
+      // No photo yet: stays a draft until one is uploaded.
+      published: Boolean(cover),
+      ...(grade ? { quality: { grade, declaredAt: new Date() } } : {}),
       location: req.body.location,
       harvestDate: req.body.harvestDate,
       fallback: req.body.fallback,
@@ -158,7 +272,21 @@ router.put('/:id', requireOwnershipOrAdmin(cropOwnerId), async (req, res) => {
     if (req.body.description !== undefined) crop.description = req.body.description;
     if (req.body.harvestDate !== undefined) crop.harvestDate = req.body.harvestDate;
     if (req.body.location !== undefined) crop.location = req.body.location;
-    if (req.body.image !== undefined) crop.image = req.body.image;
+    const extra = listingFields(req.body);
+    Object.assign(crop, extra);
+    if (extra.images && extra.images.length) {
+      [crop.image] = extra.images;
+    } else if (req.body.image !== undefined) {
+      crop.image = req.body.image;
+      const rest = (crop.images || []).slice(1);
+      crop.images = [req.body.image, ...rest].filter(Boolean);
+    }
+    if (crop.image) crop.published = true;
+    const grade = normalizeGrade(req.body.grade);
+    if (grade && grade !== crop.quality?.grade) {
+      crop.set('quality.grade', grade);
+      crop.set('quality.declaredAt', new Date());
+    }
 
     await crop.save();
     res.json(crop);
@@ -187,6 +315,8 @@ router.post('/:id/image', requireOwnershipOrAdmin(cropOwnerId), upload.single('i
 
     const result = await uploadToCloudinary(req.file);
     crop.image = result.secure_url;
+    crop.images = [result.secure_url, ...(crop.images || []).slice(1)];
+    crop.published = true;
     await crop.save();
     res.json(crop);
   } catch (error) {

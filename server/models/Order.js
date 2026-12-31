@@ -22,6 +22,8 @@ const orderSchema = new mongoose.Schema({
   parentOrder: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null },
   orderDate: { type: String, default: () => new Date().toISOString().split('T')[0] },
   deliveryDate: { type: String, default: '' },
+  // Set when the order was agreed through a price offer.
+  offer: { type: mongoose.Schema.Types.ObjectId, ref: 'CropOffer', default: null },
   contact: { type: String, default: '' },
   resolution: { type: String, default: '' },
   // What the buyer/farmer reported when the dispute was opened; kept separate

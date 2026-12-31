@@ -222,6 +222,7 @@ app.use('/api/v1/news', require('./routes/news'));
 app.use('/api/v1/videos', require('./routes/videos'));
 app.use('/api/v1/announcements', require('./routes/announcements'));
 app.use('/api/v1/offers', require('./routes/offers'));
+app.use('/api/v1/crop-offers', require('./routes/cropOffers'));
 app.use('/api/v1/crop-types', require('./routes/cropTypes'));
 app.use('/api/v1/suppliers', require('./routes/suppliers'));
 app.use('/api/v1/loans', require('./routes/loans'));

@@ -338,6 +338,8 @@ router.post('/messages', auth, async (req, res) => {
       if (!offer || typeof offer !== 'object' || !offer.title || !(Number(offer.unitPrice) > 0)) {
         return res.status(400).json({ message: 'Taarifa za ofa hazijakamilika' });
       }
+      // Only routes/cropOffers.js may link a message to a listing offer.
+      delete offer.cropOfferId;
     } else if (type === 'order') {
       if (!rawMeta.order || typeof rawMeta.order !== 'object') {
         return res.status(400).json({ message: 'Taarifa za oda hazijakamilika' });
@@ -437,6 +439,13 @@ router.post('/messages/:id/respond', auth, async (req, res) => {
 
     const meta = message.meta && typeof message.meta === 'object' ? { ...message.meta } : {};
     const offer = meta.offer && typeof meta.offer === 'object' ? { ...meta.offer } : {};
+    if (offer.cropOfferId) {
+      // Listing offers create an order when accepted, so they have one entry point.
+      return res.status(409).json({
+        message: 'Jibu ofa hii kwenye ukurasa wa Ofa',
+        cropOfferId: String(offer.cropOfferId),
+      });
+    }
     if (offer.status && offer.status !== 'pending') {
       return res.status(400).json({ message: 'Ofa hii imekwisha jibiwa' });
     }
